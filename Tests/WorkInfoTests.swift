@@ -93,8 +93,23 @@ enum WorkInfoTests {
         let old = WorkInfoDocument(legacy)
         precondition(old.title == "Example" && old.rating == score && old.bodyLines.contains("- **장르**  드라마"))
         precondition(old.bodyLines.contains("- **평점**  내 메모") && !old.bodyLines.contains { $0.contains("69/100") })
-        let web = WorkInfoDocument("# Example\r\n\r\n- **평점**  IMDb 8.2/10\r\n\r\n## 출처")
-        precondition(web.rating == "IMDb 8.2/10")
+        let saved = """
+            # Example
+            **평점**  IMDb 8.2/10
+            ## 관객 반응
+            \(ReceptionFixture.reaction)
+            관람평 출처 · [관람평](\(ReceptionFixture.viewers))
+            ## 출처
+            - [작품](\(ReceptionFixture.official))
+            ## 기본 정보
+            - **장르**  드라마
+            ## 스포일러 주의
+            결말 해설.
+            """
+        let web = WorkInfoDocument(saved.replacingOccurrences(of: "\n", with: "\r\n"))
+        precondition(web.rating == "IMDb 8.2/10" && web.bodyLines.contains(ReceptionFixture.reaction))
+        precondition(web.bodyLines.contains("- **장르**  드라마") && web.spoilerLines.contains("결말 해설."))
+        precondition(!web.bodyLines.contains { $0.contains("출처") || $0.contains("https://") })
         let note = "내 메모\n- **평점**  9/10"
         let plain = WorkInfoDocument(note)
         precondition(plain.title == nil && plain.bodyLines.joined(separator: "\n") == note)
@@ -121,10 +136,10 @@ enum WorkInfoTests {
         let rich = anime.markdown(season: 1)
         let parsed = WorkInfoDocument(rich)
         let headings = parsed.bodyLines.filter { $0.hasPrefix("## ") }
-        precondition(headings == [WorkGuide.audienceHeading, WorkGuide.synopsisHeading, "## 기본 정보", "## 출처"])
+        precondition(headings == [WorkGuide.audienceHeading, WorkGuide.synopsisHeading, "## 기본 정보"])
         precondition(parsed.rating == anime.rating && parsed.bodyLines.contains(ReceptionFixture.reaction))
         precondition(parsed.bodyLines.contains(ReceptionFixture.plot) && parsed.bodyLines.contains("- **시즌**  1"))
-        precondition(anime.guide?.audience?.sources.map(\.absoluteString) == [ReceptionFixture.viewers, ReceptionFixture.individual])
+        precondition(!rich.contains("출처") && !rich.contains("https://"))
         precondition(parsed.spoilerLines.contains("결말 해설.") && !parsed.bodyLines.contains("결말 해설."))
 
         for query in ["Unverified overview", "Missing review", "No public feedback"] {
@@ -144,7 +159,9 @@ enum WorkInfoTests {
         let incomplete = try await WorkLookup.anime(query: "Missing bin", api: api).first!
         precondition(incomplete.distribution == nil && incomplete.rating?.contains("20명") == true)
         let films = try await WorkLookup.web(query: "Harbor", key: "fixture", api: api)
-        precondition(films.first?.guide?.audience?.summary == ReceptionFixture.reaction && films.first?.rating == "관객 8/10")
+        let film = films.first!
+        precondition(film.guide?.audience == ReceptionFixture.reaction && film.rating == "관객 8/10")
+        precondition(!film.markdown().contains("출처") && !film.markdown().contains("https://"))
     }
 
     static func main() async throws {

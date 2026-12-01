@@ -244,7 +244,7 @@ private struct WorkRatingLabel: View {
             Image(systemName: rating == nil ? "star" : "star.fill")
                 .foregroundStyle(rating == nil ? Color.secondary : Color.yellow).accessibilityHidden(true)
             if let rating {
-                Text("평점").foregroundStyle(.secondary)
+                Text("평점").fixedSize().foregroundStyle(.secondary)
                 workInfoText(rating).fontWeight(.semibold)
             } else {
                 Text("평점 \(WorkInfoDocument.noRating)").foregroundStyle(.secondary)
@@ -257,12 +257,15 @@ struct WorkInfoView: View {
     @ObservedObject var model: WorkInfoModel
     let settings: () -> Void
 
+    private static let titleFont = Font.system(size: 24, weight: .bold)
+    private static let headingFont = Font.system(size: 20, weight: .semibold)
+
     private func lines(_ content: [String]) -> some View {
         ForEach(Array(content.enumerated()), id: \.offset) { _, line in
             if line.hasPrefix("# ") {
-                Text(String(line.dropFirst(2))).font(.title2.bold())
+                Text(String(line.dropFirst(2))).font(Self.titleFont)
             } else if line.hasPrefix("## ") {
-                Text(String(line.dropFirst(3))).font(.headline).padding(.top, 7)
+                Text(String(line.dropFirst(3))).font(Self.headingFont).padding(.top, 7)
             } else if !line.isEmpty {
                 workInfoText(line.hasPrefix("- ") ? String(line.dropFirst(2)) : line)
             }
@@ -285,15 +288,16 @@ struct WorkInfoView: View {
             .padding(12)
         }
         .id(model.document)
-        .buttonStyle(.bordered).controlSize(.small)
+        .font(.system(size: 15))
+        .buttonStyle(.bordered).controlSize(.regular)
     }
 
     @ViewBuilder private var savedDocument: some View {
         let document = WorkInfoDocument(model.document)
         VStack(alignment: .leading, spacing: 7) {
             if let title = document.title {
-                Text(verbatim: title).font(.title2.bold())
-                WorkRatingLabel(rating: document.rating).font(.headline).padding(.bottom, 4)
+                Text(verbatim: title).font(Self.titleFont)
+                WorkRatingLabel(rating: document.rating).font(.system(size: 17, weight: .medium)).padding(.bottom, 4)
             }
             lines(document.bodyLines)
             if document.spoilerLines.contains(where: { !$0.isEmpty }) {
@@ -302,10 +306,11 @@ struct WorkInfoView: View {
                     VStack(alignment: .leading, spacing: 7) { lines(document.spoilerLines) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } label: {
-                    Text("스포일러 주의").font(.headline)
+                    Text("스포일러 주의").font(Self.headingFont)
                 }
             }
         }
+        .font(.system(size: 18)).lineSpacing(4)
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
@@ -331,9 +336,9 @@ struct WorkInfoView: View {
                     model.choose(record)
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(record.title).fontWeight(.semibold)
-                        if let rating = record.rating { WorkRatingLabel(rating: rating).font(.caption) }
-                        if !record.detail.isEmpty { Text(record.detail).font(.caption).foregroundStyle(.secondary) }
+                        Text(record.title).font(.system(size: 17, weight: .semibold))
+                        if let rating = record.rating { WorkRatingLabel(rating: rating) }
+                        if !record.detail.isEmpty { Text(record.detail).foregroundStyle(.secondary) }
                     }
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
