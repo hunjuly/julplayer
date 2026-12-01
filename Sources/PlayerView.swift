@@ -249,7 +249,7 @@ private struct Controls: View {
             timeLabel(elapsed, matching: total, alignment: .trailing)
             PlayerSlider(
                 value: session.duration > 0 ? session.position / session.duration : 0,
-                tint: amber, name: "재생 위치", reading: elapsed,
+                tint: .white.opacity(0.55), name: "재생 위치", reading: elapsed,
                 trackHeight: 7, thumbDiameter: 14, hitHeight: 32,
                 hoverLabel: { timecode($0 * session.duration) },
                 change: { session.seek(to: $0 * session.duration) },
