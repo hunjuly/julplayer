@@ -15,10 +15,21 @@ final class WorkInfoModel: ObservableObject {
     private var task: Task<Void, Never>?
     private let api: MediaAPI
     private let key: () throws -> String?
+    private let preferences: OpenAIPreferences
+    private var matchedArticle: URL?
 
-    init(api: MediaAPI = MediaAPI(), key: @escaping () throws -> String? = OpenAIKey.read) {
+    init(api: MediaAPI = MediaAPI(), key: @escaping () throws -> String? = OpenAIKey.read, preferences: OpenAIPreferences) {
         self.api = api
         self.key = key
+        self.preferences = preferences
+    }
+
+    var wikiURL: URL? {
+        if let matchedArticle, !document.isEmpty { return matchedArticle }
+        if let identity, query == identity.search {
+            return NamuWiki.url(for: identity.title, season: identity.season, year: identity.year)
+        }
+        return NamuWiki.url(for: query)
     }
 
     func cancel() {
@@ -49,6 +60,7 @@ final class WorkInfoModel: ObservableObject {
         cancel()
         self.movie = movie
         identity = nil
+        matchedArticle = nil
         document = ""
         savedURL = nil
         matches = []
@@ -84,57 +96,45 @@ final class WorkInfoModel: ObservableObject {
                 self.status = "검색할 작품명을 입력해 주세요."
                 return
             }
-            try await self.lookup(id.search, web: false)
+            try await self.lookup(id.search, scope: .namuWiki)
         }
     }
 
-    func search(web: Bool) {
+    func search(_ scope: WorkLookup.Scope) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard identity != nil, !text.isEmpty else { return }
         matches = []
-        run("작품 찾는 중") { try await self.lookup(text, web: web) }
+        run("작품 찾는 중") { try await self.lookup(text, scope: scope) }
     }
 
-    private func lookup(_ query: String, web: Bool) async throws {
+    private func lookup(_ query: String, scope: WorkLookup.Scope) async throws {
         guard let identity else { return }
         let credential = try key()
+        let model = preferences.model
         var results: [WorkRecord]
         var searched = query
-        let webQuery = (query == identity.search ? identity.year : nil).map { query + " " + String($0) } ?? query
-        if web {
-            guard let credential else { throw MediaToolError("웹으로 작품을 찾으려면 OpenAI 설정에 API 키를 등록해 주세요.") }
+        if let credential {
+            var webQuery = (query == identity.search ? identity.year : nil).map { query + " " + String($0) } ?? query
+            if scope == .namuWiki, let article = wikiURL, NamuWiki.isArticle(article) {
+                webQuery += "\n나무위키 문서 후보 " + article.absoluteString
+            }
             status = "작성 중"
-            results = try await WorkLookup.web(query: webQuery, key: credential, api: api)
+            results = try await WorkLookup.web(query: webQuery, scope: scope, season: identity.season, key: credential, model: model, api: api)
         } else {
+            guard scope == .web else {
+                status = "나무위키 원문을 바로 열 수 있습니다. 소개를 작성하려면 OpenAI 설정에 API 키를 등록해 주세요."
+                return
+            }
             status = "AniList에서 작품 찾는 중"
             results = try await WorkLookup.anime(query: query, api: api)
             if results.isEmpty, query.range(of: #"[가-힣]"#, options: .regularExpression) != nil {
                 let base = query == identity.search ? identity.title : query
                 if let native = try? await WorkLookup.japaneseTitle(for: base, api: api) {
+                    try Task.checkCancellation()
                     let suffix = query == identity.search ? String(query.dropFirst(base.count)) : ""
                     searched = native + suffix
                     results = try await WorkLookup.anime(query: searched, api: api)
-                    if results.isEmpty && !suffix.isEmpty {
-                        results = try await WorkLookup.anime(query: native, api: api)
-                    }
                 }
-                try Task.checkCancellation()
-            }
-            if results.isEmpty, let credential, query.range(of: #"[가-힣]"#, options: .regularExpression) != nil {
-                let answer = try await api.response(
-                    key: credential,
-                    instructions:
-                        "애니 작품 검색어를 AniList의 일본어 원제 또는 통용 영어 제목 하나로 변환한다. 기수가 있으면 유지한다. 확신이 없으면 빈 문자열에 해당하는 물음표 하나만 반환한다. 제목 외 문장을 쓰지 않는다.",
-                    input: query)
-                if answer.text != "?", answer.text.count < 160 {
-                    searched = answer.text
-                    results = try await WorkLookup.anime(query: searched, api: api)
-                }
-            }
-            if results.isEmpty, let credential {
-                try Task.checkCancellation()
-                status = "작성 중"
-                results = try await WorkLookup.web(query: webQuery, key: credential, api: api)
             }
         }
         try Task.checkCancellation()
@@ -143,23 +143,25 @@ final class WorkInfoModel: ObservableObject {
             ?? (results.count == 1 && !results[0].fromCatalogue && (identity.year == nil || identity.year == results[0].year)
                 ? results[0] : nil)
         {
-            try await finish(match, credential: credential)
+            try await finish(match, credential: credential, model: model)
+        } else if results.isEmpty && scope == .namuWiki {
+            status = "나무위키에서 작품 내용을 확인하지 못했습니다. 원문을 열거나 웹 검색을 선택해 주세요."
         } else {
             status = results.isEmpty ? "일치하는 작품을 찾지 못했습니다. 원제나 영문 제목으로도 검색할 수 있습니다." : "영상에 해당하는 작품과 시즌을 선택하세요."
         }
     }
 
     func choose(_ record: WorkRecord, original: Bool = false) {
-        run("작성 중") { try await self.finish(record, credential: original ? nil : try self.key()) }
+        run("작성 중") { try await self.finish(record, credential: original ? nil : try self.key(), model: self.preferences.model) }
     }
 
-    private func finish(_ record: WorkRecord, credential: String?) async throws {
+    private func finish(_ record: WorkRecord, credential: String?, model: OpenAIModel) async throws {
         guard let identity else { return }
         let target = identity.document
         var selected = record
         if selected.guide == nil, let credential {
             status = "작성 중"
-            selected.guide = try await WorkLookup.guide(for: record, season: identity.season, key: credential, api: api)
+            selected.guide = try await WorkLookup.guide(for: record, season: identity.season, key: credential, model: model, api: api)
         }
         try Task.checkCancellation()
         let content = selected.markdown(season: identity.season)
@@ -170,12 +172,14 @@ final class WorkInfoModel: ObservableObject {
                 return try SidecarFile.read(target) ?? content
             }.value
             try Task.checkCancellation()
+            matchedArticle = saved == content ? selected.sources.first(where: NamuWiki.isArticle) : nil
             document = saved
             savedURL = target
             matches = []
             status = ""
         } catch {
             try Task.checkCancellation()
+            matchedArticle = selected.sources.first(where: NamuWiki.isArticle)
             document = content
             matches = []
             self.error = "작품 정보를 저장할 수 없습니다. " + error.localizedDescription
@@ -199,7 +203,7 @@ final class OpenAISettingsController: NSObject, NSWindowDelegate {
         window.title = "OpenAI 설정"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let settings = OpenAISettingsView(queue: session.captionQueue, close: { [weak window] in window?.close() })
+        let settings = OpenAISettingsView(preferences: session.aiPreferences, close: { [weak window] in window?.close() })
         let host = NSHostingView(rootView: settings.buttonStyle(.bordered).preferredColorScheme(.dark))
         host.sizingOptions = []
         window.contentView = host
@@ -215,6 +219,33 @@ final class OpenAISettingsController: NSObject, NSWindowDelegate {
     func windowWillClose(_ note: Notification) { window = nil }
 }
 
+struct SidebarActions<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], alignment: .leading, spacing: 8) { content }
+    }
+}
+
+struct SidebarButton: View {
+    let title: String
+    let expanded: Bool
+    let action: () -> Void
+
+    init(_ title: String, expanded: Bool = true, action: @escaping () -> Void) {
+        self.title = title
+        self.expanded = expanded
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 14, weight: .medium))
+                .frame(maxWidth: expanded ? .infinity : nil, minHeight: 22)
+        }
+        .buttonStyle(.bordered).controlSize(.regular)
+    }
+}
+
 struct SavedFileRow: View {
     let url: URL
     var label: String?
@@ -225,7 +256,7 @@ struct SavedFileRow: View {
             Text(url.lastPathComponent)
                 .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 .help(url.lastPathComponent)
-            Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            SidebarButton("Finder에서 보기", expanded: false) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 .fixedSize()
                 .accessibilityHint([label, url.lastPathComponent].compactMap { $0 }.joined(separator: " "))
         }
@@ -256,6 +287,7 @@ private struct WorkRatingLabel: View {
 struct WorkInfoView: View {
     @ObservedObject var model: WorkInfoModel
     let settings: () -> Void
+    @Environment(\.openURL) private var openURL
 
     private static let titleFont = Font.system(size: 24, weight: .bold)
     private static let headingFont = Font.system(size: 20, weight: .semibold)
@@ -315,6 +347,7 @@ struct WorkInfoView: View {
         .environment(\.openURL, OpenURLAction { url in
             ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
         })
+        SidebarActions { wikiButton }
         if let url = model.savedURL {
             Divider()
             SavedFileRow(url: url)
@@ -322,11 +355,13 @@ struct WorkInfoView: View {
     }
 
     @ViewBuilder private var search: some View {
-        TextField("작품명 또는 원제", text: $model.query).onSubmit { model.search(web: false) }
-        HStack {
-            Button("검색") { model.search(web: false) }
-            Button("웹 검색") { model.search(web: true) }
-        }.disabled(model.query.isEmpty)
+        TextField("작품명 또는 원제", text: $model.query).onSubmit { model.search(.namuWiki) }
+        SidebarActions {
+            wikiButton
+            SidebarButton("소개 작성") { model.search(.namuWiki) }.disabled(model.query.isEmpty)
+            SidebarButton("웹 검색") { model.search(.web) }.disabled(model.query.isEmpty)
+            SidebarButton("OpenAI 설정", action: settings)
+        }
         if model.busy {
             progress
         } else {
@@ -344,11 +379,14 @@ struct WorkInfoView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
                 }
                 if !model.error.isEmpty && record.fromCatalogue {
-                    Button("AniList 원문으로 저장") { model.choose(record, original: true) }
+                    SidebarButton("AniList 원문으로 저장", expanded: false) { model.choose(record, original: true) }
                 }
             }
         }
-        Button("OpenAI 설정", action: settings)
+    }
+
+    @ViewBuilder private var wikiButton: some View {
+        if let url = model.wikiURL { SidebarButton("나무위키 열기") { openURL(url) } }
     }
 
     private var progress: some View {
@@ -356,22 +394,36 @@ struct WorkInfoView: View {
             ProgressView().controlSize(.small)
             Text(model.status).foregroundStyle(.secondary)
             Spacer(minLength: 0)
-            Button("취소", action: model.cancel)
+            SidebarButton("취소", expanded: false, action: model.cancel)
         }
     }
 }
 
 private struct OpenAISettingsView: View {
-    let queue: CaptionQueue
+    let preferences: OpenAIPreferences
     let close: () -> Void
+    private enum Choice { case appDefault, recommended, custom }
     @Environment(\.openURL) private var openURL
     @ViewState private var input = ""
+    @ViewState private var choice = Choice.appDefault
     @ViewState private var modelID = ""
     @ViewState private var showsModels = false
     @ViewState private var hasKey = false
     @ViewState private var error = ""
 
     private var hasNewKey: Bool { !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func selectedModel() throws -> OpenAIPreferences.Selection {
+        switch choice {
+        case .appDefault: return .appDefault
+        case .recommended: return .recommended
+        case .custom:
+            guard !modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw MediaToolError("사용할 모델 ID를 입력해 주세요.")
+            }
+            return .custom(try OpenAIModel(modelID))
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -381,19 +433,27 @@ private struct OpenAISettingsView: View {
                 Text("키는 Mac 키체인에 저장되며, 사용료는 연결한 OpenAI 계정에 청구됩니다.").font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 5) {
-                Text("자막 번역 모델").font(.headline)
-                HStack {
-                    TextField(SubtitleModel.standard.id, text: $modelID)
-                        .accessibilityLabel("자막 번역 모델 ID").help("비우고 저장하면 \(SubtitleModel.standard.id)을 사용합니다.")
-                    Button("모델 목록") { showsModels = true }.disabled(!hasKey && !hasNewKey)
-                        .popover(isPresented: $showsModels) {
-                            AccountModelList(selected: modelID, fetch: availableModels) { id in
-                                modelID = id
-                                showsModels = false
+                Picker("작품 정보 · 자막 번역 모델", selection: $choice) {
+                    Text("앱 기본값 · \(OpenAIModel.standard.id)").tag(Choice.appDefault)
+                    Text("OpenAI 추천 · \(OpenAIModel.recommended.id)").tag(Choice.recommended)
+                    Text("직접 선택").tag(Choice.custom)
+                }.pickerStyle(.menu)
+                if choice == .custom {
+                    HStack {
+                        TextField("모델 ID", text: $modelID).accessibilityLabel("공통 모델 ID")
+                        Button("모델 목록") { showsModels = true }.disabled(!hasKey && !hasNewKey)
+                            .popover(isPresented: $showsModels) {
+                                AccountModelList(selected: modelID, fetch: availableModels) { id in
+                                    modelID = id
+                                    showsModels = false
+                                }
                             }
-                        }
+                    }
+                    Text("웹 검색과 구조화된 출력을 지원하는 텍스트 모델을 선택하세요.").font(.caption).foregroundStyle(.secondary)
+                } else if choice == .recommended {
+                    Link("OpenAI 모델 가이드", destination: URL(string: "https://developers.openai.com/api/docs/models")!)
+                        .font(.caption)
                 }
-                Text("Responses API에서 구조화된 출력을 지원하는 텍스트 모델을 선택하세요.").font(.caption).foregroundStyle(.secondary)
             }
             if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2).help(error) }
             Spacer(minLength: 0)
@@ -407,11 +467,17 @@ private struct OpenAISettingsView: View {
                 }
                 Spacer()
                 Button("저장", action: save).keyboardShortcut(.defaultAction)
-                    .disabled(!hasNewKey && (try? SubtitleModel(modelID)) == queue.translationModel)
+                    .disabled(!hasNewKey && (try? selectedModel()) == preferences.selection)
             }
         }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .onAppear {
-                modelID = queue.translationModel.id
+                switch preferences.selection {
+                case .appDefault: choice = .appDefault
+                case .recommended: choice = .recommended
+                case .custom(let model):
+                    choice = .custom
+                    modelID = model.id
+                }
                 do { hasKey = try OpenAIKey.read() != nil } catch { self.error = error.localizedDescription }
             }
     }
@@ -424,9 +490,9 @@ private struct OpenAISettingsView: View {
 
     private func save() {
         do {
-            let model = try SubtitleModel(modelID)
+            let selection = try selectedModel()
             if hasNewKey { try OpenAIKey.save(input) }
-            queue.translationModel = model
+            preferences.selection = selection
             close()
         } catch { self.error = error.localizedDescription }
     }

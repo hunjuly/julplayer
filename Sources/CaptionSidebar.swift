@@ -3,6 +3,7 @@ import SwiftUI
 struct CaptionSidebar: View {
     @ObservedObject var session: PlayerSession
     @ObservedObject var queue: CaptionQueue
+    @ObservedObject var preferences: OpenAIPreferences
     @ViewState private var selected = ""
     @ViewState private var korean = true
     @ViewState private var showQueue = false
@@ -54,7 +55,7 @@ struct CaptionSidebar: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(10).buttonStyle(.bordered).controlSize(.small)
+        .padding(12).font(.system(size: 15)).buttonStyle(.bordered).controlSize(.regular)
         .onAppear { chooseTrack(); showQueue = !queue.items.isEmpty }
         .onChange(of: session.selection) { _ in chooseTrack() }
         .onChange(of: choices) { items in if !items.contains(where: { $0.id == selected }) { chooseTrack() } }
@@ -81,27 +82,28 @@ struct CaptionSidebar: View {
                 Text("선택한 음성의 대사 구간을 OpenAI로 보냅니다.").font(.caption).foregroundStyle(.secondary)
             }
             if korean && inputLanguage.wrappedValue != .korean {
-                Text("한 편의 원문 자막 전체를 \(queue.translationModel.id) 모델로 번역합니다.").font(.caption).foregroundStyle(.secondary)
+                Text("한 편의 원문 자막 전체를 \(preferences.model.id) 모델로 번역합니다.").font(.caption).foregroundStyle(.secondary)
             }
-            HStack {
-                Button("현재 영상 추가") { add([movie], movie: movie, source: source) }
-                if session.clips.contains(where: { $0.url != movie && source.forEpisode($0.url, using: movie) != nil }) {
-                    Button("여러 편 선택") { episodes.removeAll(); choosingEpisodes = true }
-                }
-            }.disabled(!session.loaded)
         }
-        Button("OpenAI 설정") { session.openAISettings?() }
+        SidebarActions {
+            if let source {
+                SidebarButton("현재 영상 추가") { add([movie], movie: movie, source: source) }.disabled(!session.loaded)
+                if session.clips.contains(where: { $0.url != movie && source.forEpisode($0.url, using: movie) != nil }) {
+                    SidebarButton("여러 편 선택") { episodes.removeAll(); choosingEpisodes = true }.disabled(!session.loaded)
+                }
+            }
+            SidebarButton("OpenAI 설정") { session.openAISettings?() }
+        }
     }
 
     @ViewBuilder private func episodePicker(movie: URL, source: CaptionSource) -> some View {
         Text(source.ordinal.map { "각 영상의 \(source.kind == .audio ? "음성" : "자막") \($0 + 1)번 트랙 사용" }
              ?? "각 영상에 같은 이름 규칙으로 붙은 외부 자막 사용").font(.caption).foregroundStyle(.secondary)
         let files = session.clips.map(\.url).filter { source.forEpisode($0, using: movie) != nil }
-        HStack {
-            Button("전체 선택") { episodes = Set(files) }
-            Button("취소") { choosingEpisodes = false }
-            Spacer()
-            Button("\(episodes.count)편 추가") {
+        SidebarActions {
+            SidebarButton("전체 선택") { episodes = Set(files) }
+            SidebarButton("취소") { choosingEpisodes = false }
+            SidebarButton("\(episodes.count)편 추가") {
                 add(files.filter { episodes.contains($0) }, movie: movie, source: source)
             }.disabled(episodes.isEmpty)
         }
@@ -132,7 +134,7 @@ private struct CaptionQueueRow: View {
                 Text(item.movie.lastPathComponent).lineLimit(1).truncationMode(.middle)
                     .fontWeight(.semibold).help(item.movie.lastPathComponent)
                 Spacer(minLength: 0)
-                Button(item.pending ? "취소" : "목록에서 제거", action: remove)
+                SidebarButton(item.pending ? "취소" : "목록에서 제거", expanded: false, action: remove)
                     .help(item.state == .running ? "진행 중인 작업 취소" : "대기열에서 제거")
             }
             Text(item.message).font(.caption).foregroundStyle(item.state == .failed ? Color.orange : .secondary)

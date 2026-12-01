@@ -48,19 +48,14 @@ struct PlayerView: View {
                     if let tab = session.sidebar {
                         ZStack(alignment: .trailing) {
                             if !inline {
-                                Button { session.showSidebar(nil) } label: {
-                                    Color.black.opacity(0.4).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain).focusable(false)
-                                .allowsHitTesting(tab != .playlist)
-                                .accessibilityHidden(true)
+                                Color.black.opacity(0.4).allowsHitTesting(false).accessibilityHidden(true)
                             }
                             HStack(spacing: 0) {
                                 Divider().frame(width: 1)
                                 PlayerSidebarView(session: session, tab: tab)
                             }
-                            .frame(width: min(PlayerWindowLayout.sidebarSpan, area.size.width))
-                            .background(SidebarHitArea(session: session))
+                            .frame(width: min(PlayerWindowLayout.sidebarSpan, max(0, area.size.width - 36)))
+                            .background(PlayerHitArea { session.sidebarArea = $0 })
                         }
                     }
                 }
@@ -100,7 +95,7 @@ struct PlayerView: View {
             ZStack(alignment: .bottom) {
                 ZStack {
                     Color.black
-                    VideoWindowGestures(fullScreenOnDoubleClick: session.selection != nil)
+                    VideoWindowGestures(fullScreenOnDoubleClick: session.selection != nil, onClick: { session.showSidebar(nil) })
                         .accessibilityHidden(true)
                     if session.selection == nil {
                         VStack(spacing: 10) {
@@ -136,8 +131,7 @@ struct PlayerView: View {
                     ZStack(alignment: .bottom) {
                         if session.controlsVisible {
                             Controls(session: session, layout: layout)
-                                .onHover { session.overControls = $0 }
-                                .onDisappear { session.overControls = false }
+                                .background(PlayerHitArea { session.playbackBarArea = $0 })
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
@@ -168,12 +162,17 @@ struct PlayerView: View {
 
 private struct VideoWindowGestures: NSViewRepresentable {
     let fullScreenOnDoubleClick: Bool
+    var onClick: (() -> Void)?
 
     func makeNSView(context: Context) -> GestureView { GestureView() }
-    func updateNSView(_ view: GestureView, context: Context) { view.fullScreenOnDoubleClick = fullScreenOnDoubleClick }
+    func updateNSView(_ view: GestureView, context: Context) {
+        view.fullScreenOnDoubleClick = fullScreenOnDoubleClick
+        view.onClick = onClick
+    }
 
     final class GestureView: NSView {
         var fullScreenOnDoubleClick = false
+        var onClick: (() -> Void)?
         private var press: NSEvent?
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -194,7 +193,9 @@ private struct VideoWindowGestures: NSViewRepresentable {
 
         override func mouseUp(with event: NSEvent) {
             defer { press = nil }
-            if press?.clickCount == 2, fullScreenOnDoubleClick { window?.toggleFullScreen(nil) }
+            guard let press else { return }
+            if press.clickCount == 1 { onClick?() }
+            else if press.clickCount == 2, fullScreenOnDoubleClick { window?.toggleFullScreen(nil) }
         }
     }
 }
@@ -614,7 +615,13 @@ private struct ChoiceRow: View {
 private struct PlayerSidebarView: View {
     @ObservedObject var session: PlayerSession
     let tab: PlayerSidebar
-    @StateObject private var info = WorkInfoModel()
+    @StateObject private var info: WorkInfoModel
+
+    init(session: PlayerSession, tab: PlayerSidebar) {
+        self.session = session
+        self.tab = tab
+        _info = StateObject(wrappedValue: WorkInfoModel(preferences: session.aiPreferences))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -655,16 +662,16 @@ private struct PlayerSidebarView: View {
         switch page {
         case .playlist: Playlist(session: session)
         case .info: WorkInfoView(model: info, settings: { session.openAISettings?() })
-        case .captions: CaptionSidebar(session: session, queue: session.captionQueue)
+        case .captions: CaptionSidebar(session: session, queue: session.captionQueue, preferences: session.aiPreferences)
         }
     }
 }
 
-private struct SidebarHitArea: NSViewRepresentable {
-    let session: PlayerSession
+private struct PlayerHitArea: NSViewRepresentable {
+    let attach: (NSView) -> Void
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        session.sidebarArea = view
+        attach(view)
         return view
     }
     func updateNSView(_ view: NSView, context: Context) {}

@@ -57,7 +57,7 @@ private final class CaptionFixture: URLProtocol {
         let passage = try! JSONSerialization.jsonObject(with: Data(parts[1]["text"]!.utf8)) as! [String: Any]
         let model = payload["model"] as! String
         precondition(payload["stream"] as? Bool == true && payload["truncation"] as? String == "disabled")
-        if model == SubtitleModel.standard.id { precondition((payload["reasoning"] as? [String: String])?["effort"] == "medium") }
+        if model == OpenAIModel.standard.id { precondition((payload["reasoning"] as? [String: String])?["effort"] == "medium") }
         else { precondition(payload["reasoning"] == nil) }
         let original = SubtitleCue.parse(parts[0]["text"]!)
         precondition(SubtitleCue.render(original) == parts[0]["text"])
@@ -151,10 +151,11 @@ enum CaptionQueueTests {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         var finished = [URL]()
-        let queue = CaptionQueue(generator: generator, credential: { "test" }, defaults: defaults) { movie, _, _ in finished.append(movie) }
-        let chosen = try SubtitleModel(" \nft:Studio:future-model:123 ")
-        precondition(chosen.id == "ft:Studio:future-model:123" && queue.translationModel.id == "gpt-6.2-sol")
-        precondition((try? SubtitleModel("bad model")) == nil && (try? SubtitleModel("  \n")) == .standard)
+        let preferences = OpenAIPreferences(defaults: defaults)
+        let queue = CaptionQueue(generator: generator, credential: { "test" }, preferences: preferences) { movie, _, _ in finished.append(movie) }
+        let chosen = try OpenAIModel(" \nft:Studio:future-model:123 ")
+        precondition(chosen.id == "ft:Studio:future-model:123" && preferences.model.id == "gpt-6.2-sol")
+        precondition((try? OpenAIModel("bad model")) == nil && (try? OpenAIModel("  \n")) == .standard)
         let movies = (1...5).map { root.appendingPathComponent("\($0).mkv") }
         let texts = [(0..<480).map { "本編\($0)" }, ["失敗"], ["待機"], ["消去"], ["おはよう。"]]
         for (movie, lines) in zip(movies, texts) {
@@ -172,9 +173,9 @@ enum CaptionQueueTests {
         queue.enqueue(movies, using: movie, source: source, korean: true)
         queue.enqueue(movies, using: movie, source: source, korean: true)
         precondition(queue.items.count == 5 && queue.items[0].state == .running && queue.items[1].state == .waiting)
-        queue.translationModel = chosen
-        let reopened = CaptionQueue(defaults: UserDefaults(suiteName: suite)!) { _, _, _ in }
-        precondition(reopened.translationModel == chosen)
+        preferences.selection = .custom(chosen)
+        let reopened = OpenAIPreferences(defaults: UserDefaults(suiteName: suite)!)
+        precondition(reopened.model == chosen)
         queue.remove(queue.items[3].id)
         queue.setInputLanguage(.english, for: movie, track: source.id)
         try await wait { queue.items[2].message == "한국어 자막 수신 1 / 1" }
@@ -185,7 +186,7 @@ enum CaptionQueueTests {
         precondition(queue.items.map(\.state) == [.completed, .failed, .cancelled, .completed] && finished == [movies[0], movies[4]])
         precondition(CaptionFixture.wholeEpisodeRequests.withLock { $0 } == 1)
         let models = CaptionFixture.modelsByFirstCue.withLock { $0 }
-        precondition(models["本編0"] == [SubtitleModel.standard.id])
+        precondition(models["本編0"] == [OpenAIModel.standard.id])
         precondition(["失敗", "待機", "おはよう。"].allSatisfy { models[$0] == [chosen.id] })
         precondition(queue.items.allSatisfy { $0.language == .japanese })
         for item in queue.items {
@@ -222,9 +223,16 @@ enum CaptionQueueTests {
         precondition(SubtitleCue.parse(transcript).first?.text == "おかえり。" && spoken.output?.lastPathComponent == "audio.ko.srt")
         precondition(CaptionFixture.modelsByFirstCue.withLock { $0["おかえり。"] } == [chosen.id])
 
-        queue.translationModel = try SubtitleModel("")
-        precondition(CaptionQueue(defaults: UserDefaults(suiteName: suite)!) { _, _, _ in }.translationModel == .standard)
+        preferences.selection = .recommended
+        precondition(OpenAIPreferences(defaults: defaults).model.id == "gpt-6.2-astra")
+        preferences.selection = .appDefault
+        precondition(OpenAIPreferences(defaults: UserDefaults(suiteName: suite)!).model == .standard)
         precondition(defaults.persistentDomain(forName: suite)?.isEmpty != false)
+        defaults.set(chosen.id, forKey: "subtitleTranslationModel")
+        let previous = OpenAIPreferences(defaults: defaults)
+        precondition(previous.selection == .custom(chosen))
+        previous.selection = .appDefault
+        precondition(OpenAIPreferences(defaults: defaults).selection == .appDefault)
         for script in [["続き", "二", "三", "四", "五", "六", "終わり"], ["再開", "二", "三", "四"]] {
             let cues = script.enumerated().map { SubtitleCue(start: Double($0.offset), end: Double($0.offset + 1), text: $0.element) }
             let translated = try await generator.translate(cues, key: "test", inputLanguage: .japanese, model: chosen) { _, _ in }
@@ -242,7 +250,7 @@ enum CaptionQueueTests {
                 preconditionFailure("An invalid translation was accepted")
             } catch is MediaToolError {}
         }
-        let retired = try SubtitleModel("retired-model")
+        let retired = try OpenAIModel("retired-model")
         do {
             let cue = SubtitleCue(start: 0, end: 1, text: "引退")
             _ = try await generator.translate([cue], key: "test", inputLanguage: .japanese, model: retired) { _, _ in }

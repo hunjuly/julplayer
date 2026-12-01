@@ -53,6 +53,14 @@ private final class ReceptionFixture: URLProtocol {
         } else {
             precondition(url.path == "/v1/responses" && input["tool_choice"] as? String == "required")
             let query = input["input"] as! String
+            let tool = (input["tools"] as! [[String: Any]])[0]
+            if let filters = tool["filters"] as? [String: [String]] {
+                precondition(filters["allowed_domains"] == ["namu.wiki"] && input["max_tool_calls"] as? Int == 2)
+                precondition(input["model"] as? String == "example-custom" && input["reasoning"] == nil)
+                reply(Self.wikiResult(query), url: url)
+                return
+            }
+            precondition(input["model"] as? String == OpenAIModel.standard.id)
             let context = (try? JSONSerialization.jsonObject(with: Data(query.utf8))) as? [String: Any]
             let title = context?["title"] as? String ?? query
             if let context {
@@ -79,6 +87,34 @@ private final class ReceptionFixture: URLProtocol {
                 ["type": "message", "content": [["type": "output_text", "text": text]]],
             ]]
         }
+        reply(result, url: url)
+    }
+
+    private static func wikiResult(_ query: String) -> [String: Any] {
+        let page = NamuWiki.url(for: "테스트 항구")!.absoluteString
+        let address: String
+        switch query {
+        case "Other site": address = official
+        case "Search page": address = "https://namu.wiki/Search?q=test"
+        default: address = page
+        }
+        let hasPlot = query != "Title only"
+        let reaction = ["summary": Self.reaction, "overviewURL": page + "#s-4", "reviewURLs": [String]()] as [String: Any]
+        let guide: [String: Any] = ["synopsis": plot, "audience": reaction, "urls": [page], "spoiler": NSNull()]
+        let work: [String: Any] = [
+            "title": "테스트 항구", "year": 2020, "season": query.hasPrefix("Wrong season") ? 1 : 2,
+            "format": "애니메이션", "genres": "모험", "rating": "미확인 평점", "ratingURL": viewers, "credits": "", "length": "",
+            "synopsis": hasPlot ? plot : "", "guide": hasPlot ? guide as Any : NSNull(), "urls": [address],
+        ]
+        let answer = String(decoding: try! JSONSerialization.data(withJSONObject: ["works": [work]]), as: UTF8.self)
+        let sources = (query == "Unverified" ? [official] : [address, viewers]).map { ["url": $0] }
+        return ["status": "completed", "output": [
+            ["type": "web_search_call", "action": ["sources": sources]],
+            ["type": "message", "content": [["type": "output_text", "text": answer]]],
+        ]]
+    }
+
+    private func reply(_ result: [String: Any], url: URL) {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: result))
         client?.urlProtocolDidFinishLoading(self)
@@ -132,7 +168,7 @@ enum WorkInfoTests {
         precondition(anime.distribution?.contains("70%가 80~100점") == true && anime.viewerReviewURLs.count == 1)
         precondition(anime.markdown().contains(anime.distribution!) && anime.markdown().contains(anime.synopsis))
 
-        anime.guide = try await WorkLookup.guide(for: anime, season: 1, key: "fixture", api: api)
+        anime.guide = try await WorkLookup.guide(for: anime, season: 1, key: "fixture", model: .standard, api: api)
         let rich = anime.markdown(season: 1)
         let parsed = WorkInfoDocument(rich)
         let headings = parsed.bodyLines.filter { $0.hasPrefix("## ") }
@@ -143,14 +179,14 @@ enum WorkInfoTests {
         precondition(parsed.spoilerLines.contains("결말 해설.") && !parsed.bodyLines.contains("결말 해설."))
 
         for query in ["Unverified overview", "Missing review", "No public feedback"] {
-            let movies = try await WorkLookup.web(query: query, key: "fixture", api: api)
+            let movies = try await WorkLookup.web(query: query, key: "fixture", model: .standard, api: api)
             let film = movies.first!
             precondition(film.guide != nil && film.guide?.audience == nil && film.guide?.synopsis == ReceptionFixture.plot)
             precondition(film.markdown().contains("관람평을 확인하지 못했습니다") && !film.markdown().contains(ReceptionFixture.reaction))
             precondition(!film.markdown().contains("invented.example"))
         }
         let individual = try await WorkLookup.anime(query: "Individual only", api: api).first!
-        let guide = try await WorkLookup.guide(for: individual, season: 1, key: "fixture", api: api)
+        let guide = try await WorkLookup.guide(for: individual, season: 1, key: "fixture", model: .standard, api: api)
         precondition(guide.audience == nil && guide.audienceText(distribution: individual.distribution).contains("70%"))
         let low = try await WorkLookup.anime(query: "Low scores", api: api).first!
         precondition(low.distribution?.contains("80%가 50점 이하") == true)
@@ -158,10 +194,24 @@ enum WorkInfoTests {
         precondition(sparse.distribution?.contains("평가가 2건") == true)
         let incomplete = try await WorkLookup.anime(query: "Missing bin", api: api).first!
         precondition(incomplete.distribution == nil && incomplete.rating?.contains("20명") == true)
-        let films = try await WorkLookup.web(query: "Harbor", key: "fixture", api: api)
+        let films = try await WorkLookup.web(query: "Harbor", key: "fixture", model: .standard, api: api)
         let film = films.first!
         precondition(film.guide?.audience == ReceptionFixture.reaction && film.rating == "관객 8/10")
         precondition(!film.markdown().contains("출처") && !film.markdown().contains("https://"))
+        let model = try OpenAIModel("example-custom")
+        let hit = try await WorkLookup.web(query: "테스트 항구", scope: .namuWiki, season: 2, key: "fixture", model: model, api: api)
+        precondition(hit.count == 1 && hit[0].guide?.audience == ReceptionFixture.reaction && hit[0].rating == nil)
+        precondition(hit[0].guide?.synopsis == ReceptionFixture.plot && !hit[0].markdown().contains("https://"))
+        for query in ["Other site", "Search page", "Unverified", "Title only", "Wrong season"] {
+            let results = try await WorkLookup.web(query: query, scope: .namuWiki, season: query == "Wrong season" ? 2 : nil,
+                                                   key: "fixture", model: model, api: api)
+            precondition(results.isEmpty)
+        }
+        let article = NamuWiki.url(for: "강철삼국지".decomposedStringWithCanonicalMapping)!
+        precondition(article.path == "/w/강철삼국지" && NamuWiki.isArticle(article))
+        precondition(NamuWiki.url(for: "A #1?")!.fragment == nil && NamuWiki.url(for: " ") == nil)
+        let search = URLComponents(url: NamuWiki.url(for: "A & B", season: 2, year: 2020)!, resolvingAgainstBaseURL: false)!
+        precondition(search.path == "/Search" && search.queryItems == [URLQueryItem(name: "q", value: "A & B 시즌 2 2020")])
     }
 
     static func main() async throws {

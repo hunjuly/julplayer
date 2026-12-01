@@ -297,7 +297,7 @@ struct SubtitleGenerator {
         return (ordered, languages.count > 1 ? "mul" : languages.first)
     }
 
-    func generate(movie: URL, source: CaptionSource, korean: Bool, inputLanguage: CaptionInputLanguage = .automatic, model: SubtitleModel,
+    func generate(movie: URL, source: CaptionSource, korean: Bool, inputLanguage: CaptionInputLanguage = .automatic, model: OpenAIModel,
                   credential: () throws -> String?, originalSaved: @Sendable (URL) async -> Void = { _ in },
                   progress: @escaping Progress) async throws -> URL {
         var key: String?

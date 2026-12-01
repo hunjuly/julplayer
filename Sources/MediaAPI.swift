@@ -1,3 +1,4 @@
+import Combine
 import Darwin
 import Foundation
 import Security
@@ -8,8 +9,10 @@ struct MediaToolError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-struct SubtitleModel: Equatable {
+struct OpenAIModel: Equatable {
     static let standard = Self(id: "gpt-6.2-sol")
+    // OpenAI's general starting recommendation at https://developers.openai.com/api/docs/models
+    static let recommended = Self(id: "gpt-6.2-astra")
     let id: String
 
     private init(id: String) { self.id = id }
@@ -21,6 +24,45 @@ struct SubtitleModel: Equatable {
             throw MediaToolError("모델 ID 안에 공백이나 줄바꿈이 있습니다.")
         }
         id = value
+    }
+}
+
+@MainActor
+final class OpenAIPreferences: ObservableObject {
+    enum Selection: Equatable {
+        case appDefault, recommended, custom(OpenAIModel)
+
+        var model: OpenAIModel {
+            switch self {
+            case .appDefault: return .standard
+            case .recommended: return .recommended
+            case .custom(let model): return model
+            }
+        }
+    }
+
+    private static let modelKey = "openAIModelSelection"
+    private static let previousKey = "subtitleTranslationModel"
+    private let defaults: UserDefaults
+    @Published var selection: Selection {
+        didSet {
+            switch selection {
+            case .appDefault: defaults.removeObject(forKey: Self.modelKey)
+            case .recommended: defaults.set(["preset": "recommended"], forKey: Self.modelKey)
+            case .custom(let model): defaults.set(["id": model.id], forKey: Self.modelKey)
+            }
+            defaults.removeObject(forKey: Self.previousKey)
+        }
+    }
+    var model: OpenAIModel { selection.model }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = defaults.dictionary(forKey: Self.modelKey)
+        if saved?["preset"] as? String == "recommended" { selection = .recommended }
+        else if let id = saved?["id"] as? String ?? defaults.string(forKey: Self.previousKey),
+                !id.isEmpty, let model = try? OpenAIModel(id) { selection = .custom(model) }
+        else { selection = .appDefault }
     }
 }
 
@@ -146,8 +188,8 @@ struct MediaAPI {
             if onText != nil, error?["code"] as? String == "context_length_exceeded" {
                 throw MediaToolError("이 영상의 원문 자막 전체가 번역 모델의 입력 한도를 초과했습니다.")
             }
-            if onText != nil, error?["code"] as? String == "model_not_found" {
-                throw MediaToolError("이 API 키로 선택한 번역 모델을 사용할 수 없습니다. OpenAI 설정에서 모델 ID를 확인해 주세요.")
+            if request.url?.path == "/v1/responses", error?["code"] as? String == "model_not_found" {
+                throw MediaToolError("이 API 키로 선택한 모델을 사용할 수 없습니다. OpenAI 설정에서 모델 ID를 확인해 주세요.")
             }
             let delay = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? Double(attempt + 1)
             let retryable = [429, 500, 502, 503, 504].contains(http.statusCode) && error?["code"] as? String != "insufficient_quota"
@@ -208,23 +250,20 @@ struct MediaAPI {
 
     enum TextTask {
         case workInfo
-        case subtitleTranslation(model: SubtitleModel, target: String, onText: (String) async -> Void)
+        case subtitleTranslation(target: String, onText: (String) async -> Void)
     }
 
-    func response(key: String, instructions: String, input: String, web: Bool = false, schema: [String: Any]? = nil,
+    func response(key: String, model: OpenAIModel, instructions: String, input: String, webDomains: [String]? = nil, schema: [String: Any]? = nil,
                   task: TextTask = .workInfo) async throws -> Answer
     {
         let onText: ((String) async -> Void)?
-        var body: [String: Any] = ["instructions": instructions, "input": input, "store": false]
+        var body: [String: Any] = ["model": model.id, "instructions": instructions, "input": input, "store": false]
+        if model == .standard { body["reasoning"] = ["effort": "medium"] }
         switch task {
         case .workInfo:
             onText = nil
-            body["model"] = "gpt-5-mini"
-            body["reasoning"] = ["effort": "low"]
-        case .subtitleTranslation(let model, let target, let receive):
+        case .subtitleTranslation(let target, let receive):
             onText = receive
-            body["model"] = model.id
-            if model == .standard { body["reasoning"] = ["effort": "medium"] }
             body["stream"] = true
             body["truncation"] = "disabled"
             body["input"] = [["role": "user", "content": [
@@ -232,8 +271,13 @@ struct MediaAPI {
             ]]]
         }
         if let schema { body["text"] = ["format": ["type": "json_schema", "name": "result", "strict": true, "schema": schema]] }
-        if web {
-            body["tools"] = [["type": "web_search"]]
+        if let webDomains {
+            var tool: [String: Any] = ["type": "web_search"]
+            if !webDomains.isEmpty {
+                tool["filters"] = ["allowed_domains": webDomains]
+                body["max_tool_calls"] = 2 // Find the article and read it.
+            }
+            body["tools"] = [tool]
             body["tool_choice"] = "required"
             body["include"] = ["web_search_call.action.sources"]
         }
