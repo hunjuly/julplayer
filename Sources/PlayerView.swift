@@ -26,11 +26,8 @@ struct PlayerView: View {
 
     private var player: some View {
         GeometryReader { area in
-            let inline = PlayerWindowLayout.fitsSidebar(in: area.size.width)
             video
                 .ignoresSafeArea(.container, edges: .top)
-                .padding(.trailing, inline && session.sidebar != nil ? PlayerWindowLayout.sidebarSpan : 0)
-                .accessibilityHidden(!inline && session.sidebar != nil)
                 .overlay(alignment: .topLeading) {
                     if let notice = session.notice {
                         Text(notice)
@@ -45,18 +42,13 @@ struct PlayerView: View {
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    if let tab = session.sidebar {
-                        ZStack(alignment: .trailing) {
-                            if !inline {
-                                Color.black.opacity(0.4).allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                            HStack(spacing: 0) {
-                                Divider().frame(width: 1)
-                                PlayerSidebarView(session: session, tab: tab)
-                            }
-                            .frame(width: min(PlayerWindowLayout.sidebarSpan, max(0, area.size.width - 36)))
-                            .background(PlayerHitArea { session.sidebarArea = $0 })
-                        }
+                    if session.playlistVisible {
+                        PlaylistOverlay(session: session)
+                            .frame(width: min(336, area.size.width * 0.78))
+                            .background(PlayerHitArea { session.playlistArea = $0 })
+                            .padding(.bottom, session.controlsVisible && session.selection != nil
+                                ? PlaybackControlLayout(size: CGSize(width: area.size.width, height: area.size.height + area.safeAreaInsets.top),
+                                                        sourceIsHDR: session.sourceIsHDR).barHeight : 0)
                     }
                 }
                 .overlay(alignment: .top) {
@@ -95,7 +87,7 @@ struct PlayerView: View {
             ZStack(alignment: .bottom) {
                 ZStack {
                     Color.black
-                    VideoWindowGestures(fullScreenOnDoubleClick: session.selection != nil, onClick: { session.showSidebar(nil) })
+                    VideoWindowGestures(fullScreenOnDoubleClick: session.selection != nil, onClick: session.dismissPlaylist)
                         .accessibilityHidden(true)
                     if session.selection == nil {
                         VStack(spacing: 10) {
@@ -563,13 +555,8 @@ private struct StreamPanel: View {
                 }
             }.frame(height: min(174, CGFloat(rows.count + 1) * 30))
             if kind == .subtitle {
-                HStack(spacing: 8) {
-                    Button(action: session.chooseSubtitles) {
-                        Text("외부 자막 열기").frame(maxWidth: .infinity)
-                    }
-                    Button { session.showSidebar(.captions) } label: {
-                        Text("AI 자막 생성").frame(maxWidth: .infinity)
-                    }
+                Button(action: session.chooseSubtitles) {
+                    Text("외부 자막 열기").frame(maxWidth: .infinity)
                 }
                 Picker("자막 크기", selection: $session.subtitleSize) {
                     ForEach(SubtitleSize.allCases, id: \.self) { size in
@@ -612,58 +599,22 @@ private struct ChoiceRow: View {
     }
 }
 
-private struct PlayerSidebarView: View {
+private struct PlaylistOverlay: View {
     @ObservedObject var session: PlayerSession
-    let tab: PlayerSidebar
-    @StateObject private var info: WorkInfoModel
-
-    init(session: PlayerSession, tab: PlayerSidebar) {
-        self.session = session
-        self.tab = tab
-        _info = StateObject(wrappedValue: WorkInfoModel(preferences: session.aiPreferences))
-    }
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Picker("오른쪽 패널", selection: Binding(get: { tab }, set: { session.showSidebar($0) })) {
-                    ForEach(PlayerSidebar.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.segmented)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button { session.showSidebar(nil) } label: {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                        .frame(width: 22, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .accessibilityLabel("오른쪽 패널 닫기").help("오른쪽 패널 닫기 (Esc)")
+        VStack(alignment: .trailing, spacing: 0) {
+            Button(action: session.dismissPlaylist) {
+                Image(systemName: "xmark").frame(width: 28, height: 26)
             }
-            .padding(9)
-            Divider()
-            ZStack {
-                ForEach(PlayerSidebar.allCases, id: \.self) { page in
-                    content(for: page)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .opacity(page == tab ? 1 : 0)
-                        .disabled(page != tab)
-                        .allowsHitTesting(page == tab)
-                        .accessibilityHidden(page != tab)
-                }
-            }
+            .buttonStyle(.plain).padding(4)
+            .accessibilityLabel("재생목록 닫기").help("재생목록 닫기 (Esc)")
+            Playlist(session: session)
         }
-        .background(Color(red: 0.09, green: 0.095, blue: 0.105))
-        .onAppear { if tab == .info { info.open(movie: session.current?.url) } }
-        .onChange(of: tab) { if $0 == .info { info.open(movie: session.current?.url) } }
-        .onChange(of: session.current?.url) { info.open(movie: tab == .info ? $0 : nil) }
-        .onDisappear { info.cancel() }
-    }
-
-    @ViewBuilder private func content(for page: PlayerSidebar) -> some View {
-        switch page {
-        case .playlist: Playlist(session: session)
-        case .info: WorkInfoView(model: info, settings: { session.openAISettings?() })
-        case .captions: CaptionSidebar(session: session, queue: session.captionQueue, preferences: session.aiPreferences)
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(reduceTransparency ? Color(white: 0.12) : Color.black.opacity(0.60))
+        .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(0.16)).frame(width: 1).allowsHitTesting(false) }
     }
 }
 

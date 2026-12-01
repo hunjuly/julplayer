@@ -4,7 +4,6 @@ import SwiftUI
 private extension NSToolbarItem.Identifier {
     static let filename = Self("filename")
     static let playlist = Self("playlist")
-    static let workInfo = Self("workInfo")
     static let deleteMedia = Self("deleteMedia")
 }
 
@@ -58,7 +57,7 @@ private final class PlayerHost: NSHostingView<PlayerView> {
     }
 
     func isOutsidePlaylist(_ event: NSEvent) -> Bool {
-        guard session.sidebar == .playlist, !contains(event, in: session.sidebarArea) else { return false }
+        guard session.playlistVisible, !contains(event, in: session.playlistArea) else { return false }
         let toggle = window?.toolbar?.visibleItems?.first { $0.itemIdentifier == .playlist }
         return !contains(event, in: toggle?.view)
     }
@@ -78,10 +77,7 @@ private final class PlayerHost: NSHostingView<PlayerView> {
               event.momentumPhase.isEmpty, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return false }
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.contains(point) else { return false }
-        if let tab = session.sidebar {
-            if contains(event, in: session.sidebarArea) { return false }
-            if tab != .playlist && !PlayerWindowLayout.fitsSidebar(in: bounds.width) { return false }
-        }
+        if session.playlistVisible && contains(event, in: session.playlistArea) { return false }
         let fingerDelta = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
         let change = event.hasPreciseScrollingDeltas ? fingerDelta / 200 : min(1, max(-1, fingerDelta)) * 0.125
         session.adjustVolume(by: change)
@@ -115,11 +111,10 @@ private final class PlayerHost: NSHostingView<PlayerView> {
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSToolbarItemValidation, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     let session = PlayerSession()
-    private lazy var settings = OpenAISettingsController(session: session)
     private var window: PlayerWindow!
     private let filename = NSTextField(labelWithString: "")
     private var events: Any?
-    private var sidebarItem: NSToolbarItem?
+    private var playlistItem: NSToolbarItem?
     private var pendingURLs = [URL]()
     private var ready = false
     private var associatingFiles = false
@@ -179,7 +174,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
                 window.setFrame(centeredFrame(size: size, within: screen), display: true)
             }
         }
-        session.openAISettings = { [weak self] in self?.settings.show() }
         session.selectionDidChange = { [weak self] in
             guard let self else { return }
             self.needsVideoHeight = false
@@ -213,8 +207,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     func windowDidBecomeKey(_ notification: Notification) { updateWindowState() }
     func windowWillClose(_ notification: Notification) {
         session.setPlaying(false)
-        session.showSidebar(nil)
-        settings.window?.close()
+        session.dismissPlaylist()
     }
     func windowDidDeminiaturize(_ notification: Notification) {
         if session.pipActive { session.pip?.stop() }
@@ -228,7 +221,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             videoDrag = VideoWindowDrag(video: session.videoDisplaySize,
                                         content: window.contentRect(forFrameRect: window.frame).size,
                                         frame: window.frame, pointer: window.mouseDownLocation ?? NSEvent.mouseLocation)
-            if let video = session.videoDisplaySize, session.sidebar == nil { window.contentAspectRatio = video }
+            if let video = session.videoDisplaySize { window.contentAspectRatio = video }
         }
     }
     func windowWillResize(_ sender: NSWindow, to proposedFrame: NSSize) -> NSSize {
@@ -236,7 +229,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
               let screen = sender.screen ?? NSScreen.main else { return proposedFrame }
         let proposed = sender.contentRect(forFrameRect: NSRect(origin: .zero, size: proposedFrame)).size
         let available = sender.contentRect(forFrameRect: screen.visibleFrame).size
-        let size = videoDrag.contentSize(proposed: proposed, available: available, showsSidebar: session.sidebar != nil)
+        let size = videoDrag.contentSize(proposed: proposed, available: available)
         return sender.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
     }
     func windowDidEndLiveResize(_ notification: Notification) {
@@ -313,8 +306,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         let target: CGRect
         if let request = requestedSize {
             guard let size = PlayerWindowLayout.dimensions(for: request.preset, videoPixels: session.videoDisplaySize,
-                                                          backingScale: window.backingScaleFactor, available: available,
-                                                          showsSidebar: session.sidebar != nil) else { return }
+                                                          backingScale: window.backingScaleFactor, available: available) else { return }
             let frame = window.frameRect(forContentRect: CGRect(origin: .zero, size: size.content))
             target = centeredFrame(size: frame.size, within: screen.visibleFrame)
             session.smallPictureSize = size.smallPicture
@@ -323,8 +315,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             guard let video = session.videoDisplaySize, video.width > 0, video.height > 0 else { return }
             let current = window.frame
             var content = window.contentRect(forFrameRect: current)
-            let sidebar = session.sidebar != nil && PlayerWindowLayout.fitsSidebar(in: content.width) ? PlayerWindowLayout.sidebarSpan : 0
-            let height = ((content.width - sidebar) * video.height / video.width).rounded()
+            let height = (content.width * video.height / video.width).rounded()
             content.size.height = min(available.height, max(PlayerWindowLayout.minimumContent.height, height))
             let frameHeight = window.frameRect(forContentRect: content).height
             let y = min(max(screen.visibleFrame.minY, current.maxY - frameHeight), screen.visibleFrame.maxY - frameHeight)
@@ -343,7 +334,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        settings.window?.close()
         setPlaybackCursorHidden(false)
         rememberWindowSize()
         if let events { NSEvent.removeMonitor(events) }
@@ -375,12 +365,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         let level: NSWindow.Level = floating ? .floating : .normal
         if window.level != level {
             window.level = level
-            settings.window?.level = level
         }
-        sidebarItem?.toolTip = session.sidebar == nil ? "오른쪽 패널 열기 (L)" : "오른쪽 패널 닫기 (L)"
-        sidebarItem?.view?.toolTip = sidebarItem?.toolTip
+        playlistItem?.toolTip = !session.playlistVisible ? "재생목록 열기 (L)" : "재생목록 닫기 (L)"
+        playlistItem?.view?.toolTip = playlistItem?.toolTip
         window.toolbar?.validateVisibleItems()
-        let hideCursor = !visible && !session.pipActive && !changingFullScreen && session.sidebar == nil && session.panel == nil
+        let hideCursor = !visible && !session.pipActive && !changingFullScreen && !session.playlistVisible && session.panel == nil
             && window.styleMask.contains(.fullScreen) && window.isKeyWindow && NSApp.isActive
             && window.attachedSheet == nil && window.frame.contains(NSEvent.mouseLocation)
         setPlaybackCursorHidden(hideCursor)
@@ -399,7 +388,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.filename, .flexibleSpace, .playlist, .workInfo, .deleteMedia]
+        [.filename, .flexibleSpace, .playlist, .deleteMedia]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         toolbarDefaultItemIdentifiers(toolbar)
@@ -412,30 +401,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             item.view = filename
             item.visibilityPriority = .low
             item.isBordered = false
-        case .workInfo:
-            item.label = "작품 정보"
-            item.toolTip = "작품 정보 (I)"
-            item.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: item.label)
-            item.target = self; item.action = #selector(workInfo)
         case .deleteMedia:
             item.label = "현재 영상과 자막 삭제"
             item.toolTip = "현재 영상과 자막 삭제 (⌫)"
             item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: item.label)
             item.target = self; item.action = #selector(deleteFile)
         case .playlist:
-            item.label = "오른쪽 패널"
-            item.toolTip = "오른쪽 패널 열기 (L)"
+            item.label = "재생목록"
+            item.toolTip = "재생목록 열기 (L)"
             item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: item.label)
             item.target = self
-            item.action = #selector(toggleSidebar)
-            let toggle = NSButton(title: "", target: self, action: #selector(toggleSidebar))
+            item.action = #selector(togglePlaylist)
+            let toggle = NSButton(title: "", target: self, action: #selector(togglePlaylist))
             toggle.image = item.image
             toggle.imagePosition = .imageOnly
             toggle.bezelStyle = .toolbar
             toggle.setAccessibilityLabel(item.label)
             toggle.toolTip = item.toolTip
             item.view = toggle
-            sidebarItem = item
+            playlistItem = item
         default: return nil
         }
         return item
@@ -443,14 +427,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
 
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch item.itemIdentifier {
-        case .workInfo: return session.current != nil
         case .deleteMedia: return session.current != nil && !session.deletionInProgress
         default: return true
         }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        if !menu.items.contains(where: { $0.action == #selector(toggleSidebar) }) { session.dismissPlaylist() }
+        if !menu.items.contains(where: { $0.action == #selector(togglePlaylist) }) { session.dismissPlaylist() }
     }
 
     private func installMenus() {
@@ -473,13 +456,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         }
         let app = menu("JulPlayer")
         add(app, "JulPlayer 정보", #selector(about), target: self)
-        add(app, "OpenAI 설정", #selector(aiSettings), key: ",", target: self)
         app.addItem(.separator())
         add(app, "JulPlayer 가리기", #selector(NSApplication.hide(_:)), key: "h", target: NSApp)
         add(app, "JulPlayer 종료", #selector(NSApplication.terminate(_:)), key: "q", target: NSApp)
         let file = menu("파일")
         add(file, "동영상 열기", #selector(openFiles), key: "o", target: self)
-        add(file, "작품 정보", #selector(workInfo), key: "i", modifiers: [], target: self)
         add(file, "현재 영상과 자막 삭제", #selector(deleteFile), key: "\u{8}", modifiers: [], target: self)
         add(file, "현재 영상과 자막 바로 삭제", #selector(deleteFileImmediately), key: "\u{8}", target: self)
         let associationItem = NSMenuItem(title: "기본 플레이어로 연결", action: nil, keyEquivalent: "")
@@ -520,7 +501,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         add(play, "자막 켜기 / 끄기", #selector(toggleCaptions), key: "c", modifiers: [], target: self)
         add(play, "오디오 스트림 및 싱크", #selector(audioPanel), target: self)
         add(play, "자막 스트림 및 싱크", #selector(subtitlePanel), target: self)
-        add(play, "AI 자막 생성", #selector(generateCaptions), target: self)
         let sizeItem = play.addItem(withTitle: "자막 크기", action: nil, keyEquivalent: "")
         let sizes = NSMenu(title: sizeItem.title)
         for size in SubtitleSize.allCases {
@@ -536,7 +516,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             item.target = self
         }
         view.addItem(.separator())
-        add(view, "오른쪽 패널 열기/닫기", #selector(toggleSidebar), key: "l", modifiers: [], target: self)
+        add(view, "재생목록 열기/닫기", #selector(togglePlaylist), key: "l", modifiers: [], target: self)
         add(view, "전체 화면 전환", #selector(fullScreen), key: "f", modifiers: [.control, .command], target: self)
         add(view, "화면 속 화면", #selector(togglePiP), key: "p", modifiers: [], target: self)
         let windows = menu("윈도우")
@@ -551,8 +531,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             guard let self, event.window === self.window, self.window.attachedSheet == nil, self.session.panel == nil else { return event }
             let modifiers = event.modifierFlags.intersection([.command,.option,.control,.shift])
             let editor = self.window.firstResponder as? NSTextView
-            if event.keyCode == 53, modifiers.isEmpty, self.session.sidebar != nil, editor?.hasMarkedText() != true {
-                self.session.showSidebar(nil)
+            if event.keyCode == 53, modifiers.isEmpty, self.session.playlistVisible, editor?.hasMarkedText() != true {
+                self.session.dismissPlaylist()
                 return nil
             }
             if editor != nil { return event }
@@ -591,23 +571,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             case 46: if !event.isARepeat { self.toggleMute() }
             case 8: if !event.isARepeat { self.toggleCaptions() }
             case 3, 36, 76: if !event.isARepeat { self.fullScreen() }
-            case 34 where self.session.current != nil: if !event.isARepeat { self.workInfo() }
             case 35: if !event.isARepeat { self.togglePiP() }
-            case 37: if !event.isARepeat { self.toggleSidebar() }
+            case 37: if !event.isARepeat { self.togglePlaylist() }
             default: return event
             }
             return nil
         }
     }
 
-    @objc private func aiSettings() { settings.show() }
-    @objc private func workInfo() { openSidebar(.info) }
-    @objc private func generateCaptions() { openSidebar(.captions) }
-    private func openSidebar(_ tab: PlayerSidebar) {
-        session.showSidebar(tab)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-    }
     @objc private func openFiles() { session.openFiles() }
     @objc private func chooseWindowSize(_ sender: NSMenuItem) {
         if let preset = WindowSizePreset(rawValue: sender.tag) { requestSize(preset) }
@@ -675,7 +646,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             return (session.loaded && NSApp.keyWindow === window) || (session.pipActive && NSApp.keyWindow == nil)
         }
         if item.keyEquivalentModifierMask.isEmpty && !item.keyEquivalent.isEmpty && NSApp.keyWindow !== window { return false }
-        if item.action == #selector(generateCaptions) { return session.loaded || !session.captionQueue.items.isEmpty }
         if item.action == #selector(associate(_:)) { return !associatingFiles }
         if let size = item.representedObject as? SubtitleSize {
             item.state = size == session.subtitleSize ? .on : .off
@@ -686,12 +656,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
                 && !(window.firstResponder is NSTextView) && (item.tag == WindowSizePreset.minimum.rawValue || session.current != nil)
         }
         if item.action == #selector(audioPanel) || item.action == #selector(subtitlePanel) { return session.loaded }
-        if [#selector(toggleSidebar), #selector(previousFile), #selector(nextFile), #selector(deleteFile), #selector(deleteFileImmediately),
-            #selector(back60), #selector(forward60), #selector(workInfo)].contains(item.action) {
+        if [#selector(togglePlaylist), #selector(previousFile), #selector(nextFile), #selector(deleteFile), #selector(deleteFileImmediately),
+            #selector(back60), #selector(forward60)].contains(item.action) {
             guard window?.isKeyWindow == true, window.attachedSheet == nil, session.panel == nil,
                   !(window.firstResponder is NSTextView) else { return false }
-            if item.action == #selector(toggleSidebar) { return true }
-            if item.action == #selector(workInfo) { return session.current != nil }
+            if item.action == #selector(togglePlaylist) { return true }
             if item.action == #selector(back60) || item.action == #selector(forward60) { return session.loaded }
             if item.action == #selector(previousFile) { return session.adjacent(-1) != nil }
             if item.action == #selector(nextFile) { return session.adjacent(1) != nil }
@@ -699,10 +668,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         }
         return true
     }
-    @objc private func toggleSidebar() {
-        session.showSidebar(session.sidebar == nil ? .playlist : nil)
+    @objc private func togglePlaylist() {
+        session.setPlaylistVisible(!session.playlistVisible)
         if NSApp.currentEvent?.type == .keyDown {
-            session.showFeedback(session.sidebar == nil ? "오른쪽 패널 닫힘" : "재생목록 열림")
+            session.showFeedback(!session.playlistVisible ? "재생목록 닫힘" : "재생목록 열림")
         }
     }
     @objc private func about() {

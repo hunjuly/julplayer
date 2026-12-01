@@ -44,27 +44,15 @@ enum PlaybackPanel: Hashable, Identifiable {
     var id: Self { self }
 }
 
-enum PlayerSidebar: String, CaseIterable {
-    case playlist = "재생목록"
-    case info = "작품 정보"
-    case captions = "자막 생성"
-}
-
 struct MediaStream: Identifiable, Equatable {
     let id: Int
     let kind: StreamKind
     let title: String
     var selected: Bool
     let externalURL: URL?
-    let codec: String
-    let languageCode: String?
-    let ffIndex: Int?
     init?(_ entry: [String: Any]) {
         guard let key = entry["type"] as? String, let kind = StreamKind(rawValue: key), let id = entry["id"] as? Int else { return nil }
         self.kind = kind; self.id = id
-        codec = (entry["codec"] as? String ?? "").lowercased()
-        languageCode = entry["lang"] as? String
-        ffIndex = (entry["ff-index"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         selected = entry["selected"] as? Bool == true
         let locale = Locale(identifier: "ko")
         let language = (entry["lang"] as? String).flatMap { locale.localizedString(forLanguageCode: $0) ?? $0 }
@@ -107,7 +95,7 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var subtitleDelay = 0.0
     @Published private(set) var audioDelay = 0.0
     @Published var panel: PlaybackPanel? { didSet { windowStateChanged?() } }
-    @Published private(set) var sidebar: PlayerSidebar? { didSet { windowStateChanged?() } }
+    @Published private(set) var playlistVisible = false { didSet { windowStateChanged?() } }
     @Published var dropHint: String?
     @Published private(set) var controlsVisible = true { didSet { windowStateChanged?() } }
     @Published var pipActive = false { didSet { windowStateChanged?() } }
@@ -116,19 +104,11 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var deletionInProgress = false { didSet { windowStateChanged?() } }
     @Published var smallPictureSize: CGSize?
 
-    let aiPreferences: OpenAIPreferences
-    lazy var captionQueue = CaptionQueue(preferences: aiPreferences) { [weak self] movie, output, original in
-        guard let self, current?.url == movie else { return }
-        addSubtitles([output])
-        if let original { addSubtitles([original], select: false) }
-        showFeedback("AI 자막 준비됨")
-    }
-    var openAISettings: (() -> Void)?
     var selectionDidChange: (() -> Void)?
     var videoSizeDidChange: (() -> Void)?
     var windowStateChanged: (() -> Void)?
     weak var window: NSWindow?
-    weak var sidebarArea: NSView?
+    weak var playlistArea: NSView?
     weak var playbackBarArea: NSView?
     @Published private(set) var videoDisplaySize: CGSize?
     var current: Clip? { clips.first { $0.id == selection } }
@@ -165,7 +145,6 @@ final class PlayerSession: ObservableObject {
 
     init(defaults: UserDefaults = .standard, callMonitor: CallActivityMonitor = CallActivityMonitor()) {
         self.defaults = defaults
-        aiPreferences = OpenAIPreferences(defaults: defaults)
         self.callMonitor = callMonitor
         let initialVolume = 0.68
         defaults.register(defaults: [Self.volumeKey: initialVolume, Self.beforeMuteKey: initialVolume])
@@ -195,7 +174,6 @@ final class PlayerSession: ObservableObject {
         callMonitor.stop()
         callActive = false
         resumeAfterCall = nil
-        captionQueue.stop()
         timer?.invalidate(); timer = nil
         folderScan?.cancel()
         fileTicket += 1; folderScan = nil; playRequested = false
@@ -227,7 +205,7 @@ final class PlayerSession: ObservableObject {
             return view.bounds.contains(view.convert(point, from: nil))
         }
         let overTitle = point.y >= window.contentLayoutRect.maxY
-        let overFooter = contains(playbackBarArea) && (sidebar == nil || !contains(sidebarArea))
+        let overFooter = contains(playbackBarArea) && (!playlistVisible || !contains(playlistArea))
         guard overTitle || overFooter else { return false }
         return NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber
     }
@@ -550,15 +528,13 @@ final class PlayerSession: ObservableObject {
         picker.title = "외부 자막 열기"; picker.allowsMultipleSelection = true; picker.allowedContentTypes = LocalMedia.subtitleTypes
         picker.beginSheetModal(for: window) { [weak self] answer in if answer == .OK { self?.addSubtitles(picker.urls) } }
     }
-    func showSidebar(_ tab: PlayerSidebar?) {
-        if tab != nil, panel != nil { panel = nil }
-        guard sidebar != tab else { return }
-        if let window, window.firstResponder is NSTextView { window.makeFirstResponder(window.contentView) }
-        sidebar = tab
+    func setPlaylistVisible(_ visible: Bool) {
+        if visible, panel != nil { panel = nil }
+        guard playlistVisible != visible else { return }
+        playlistVisible = visible
     }
-    func dismissPlaylist() {
-        if sidebar == .playlist { showSidebar(nil) }
-    }
+
+    func dismissPlaylist() { setPlaylistVisible(false) }
 
     private func addSubtitles(_ urls: [URL], select: Bool = true) {
         guard let movie = current?.url, !urls.isEmpty, let engine else { return }

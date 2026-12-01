@@ -2,7 +2,7 @@
 // t=$(mktemp -d); player=(Sources/*.swift); fw=$PWD/JulPlayer.app/Contents/Frameworks
 // xcrun clang -fobjc-arc -Wno-deprecated-declarations -I Engine/include -c Engine/VideoEngine.m -o "$t/engine.o"
 // xcrun swiftc -parse-as-library -import-objc-header Engine/VideoEngine.h ${player:#Sources/main.swift} Tests/PictureInPicturePlaybackTests.swift "$t/engine.o" "$fw/libmpv.2.dylib" -Xlinker -rpath -Xlinker "$fw" -framework OpenGL -framework IOSurface -o "$t/pip"
-// "$t/pip" JulPlayer.app/Contents/Helpers/ffmpeg
+// "$t/pip"
 import AVKit
 import notify
 
@@ -14,18 +14,41 @@ enum PictureInPicturePlaybackTests {
         precondition(ready(), message)
     }
 
+    static func makeTestClip(at url: URL) throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 48,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ])
+        writer.add(input)
+        precondition(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        var buffer: CVPixelBuffer?
+        precondition(CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer) == kCVReturnSuccess)
+        let frame = buffer!
+        CVPixelBufferLockBaseAddress(frame, [])
+        memset(CVPixelBufferGetBaseAddress(frame), 0, CVPixelBufferGetBytesPerRow(frame) * CVPixelBufferGetHeight(frame))
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        for index in 0..<96 {
+            wait("Writing a video fixture") { input.isReadyForMoreMediaData }
+            precondition(adaptor.append(frame, withPresentationTime: CMTime(value: Int64(index), timescale: 4)))
+        }
+        writer.endSession(atSourceTime: CMTime(value: 24, timescale: 1))
+        input.markAsFinished()
+        let finished = DispatchSemaphore(value: 0)
+        writer.finishWriting { finished.signal() }
+        precondition(finished.wait(timeout: .now() + 5) == .success && writer.status == .completed)
+    }
+
     static func main() throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = folder.appendingPathComponent("01.mp4"), last = folder.appendingPathComponent("02.mp4")
-        let ffmpeg = Process()
-        ffmpeg.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
-        ffmpeg.arguments = ["-v", "error", "-f", "lavfi", "-i", "color=s=64x48:r=24:d=24", "-c:v", "mpeg4", first.path]
-        try ffmpeg.run()
-        ffmpeg.waitUntilExit()
-        precondition(ffmpeg.terminationStatus == 0)
+        try makeTestClip(at: first)
         try FileManager.default.copyItem(at: first, to: last)
 
         let callKey = "local.julplayer.tests.calls." + folder.lastPathComponent

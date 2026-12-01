@@ -24,23 +24,15 @@ enum WindowSizePreset: Int, CaseIterable {
 
 enum PlayerWindowLayout {
     static let minimumContent = CGSize(width: 280, height: 158)
-    static let sidebarWidth: CGFloat = 336
-    static let sidebarSpan = sidebarWidth + 1
-
-    static func fitsSidebar(in width: CGFloat) -> Bool {
-        width >= minimumContent.width + sidebarSpan
-    }
-
     static func dimensions(for preset: WindowSizePreset, videoPixels: CGSize?, backingScale: CGFloat,
-                           available: CGSize, showsSidebar: Bool) -> (content: CGSize, smallPicture: CGSize?)? {
+                           available: CGSize) -> (content: CGSize, smallPicture: CGSize?)? {
         guard let scale = preset.scale else { return (minimumContent, nil) }
         guard let videoPixels, videoPixels.width > 0, videoPixels.height > 0, backingScale > 0 else { return nil }
-        let sidebar = showsSidebar && fitsSidebar(in: available.width) ? sidebarSpan : 0
         let pointsPerPixel = min(scale / backingScale,
-                                 (available.width - sidebar) / videoPixels.width,
+                                 available.width / videoPixels.width,
                                  available.height / videoPixels.height)
         let picture = CGSize(width: videoPixels.width * pointsPerPixel, height: videoPixels.height * pointsPerPixel)
-        let content = CGSize(width: max(minimumContent.width, picture.width) + sidebar,
+        let content = CGSize(width: max(minimumContent.width, picture.width),
                              height: max(minimumContent.height, picture.height))
         let needsMatte = picture.width < minimumContent.width && picture.height < minimumContent.height
         return (content, needsMatte ? picture : nil)
@@ -154,7 +146,7 @@ struct VideoWindowDrag {
         else { edge = .corner }
     }
 
-    func contentSize(proposed: CGSize, available: CGSize, showsSidebar: Bool) -> CGSize {
+    func contentSize(proposed: CGSize, available: CGSize) -> CGSize {
         let widthDriven: Bool
         switch edge {
         case .side: widthDriven = true
@@ -166,15 +158,9 @@ struct VideoWindowDrag {
         let minimum = PlayerWindowLayout.minimumContent
         let minimumPictureWidth = max(minimum.width, minimum.height * aspect)
         let targetWidth = widthDriven ? proposed.width : proposed.height * aspect
-        // When both sidebar layouts fit the requested height, keep the one the drag started with.
-        let layoutWidth = widthDriven ? targetWidth : max(initialContent.width, targetWidth)
-        let inline = showsSidebar && PlayerWindowLayout.fitsSidebar(in: available.width)
-            && PlayerWindowLayout.fitsSidebar(in: max(minimumPictureWidth, layoutWidth))
-        let sidebar = inline ? PlayerWindowLayout.sidebarSpan : 0
-        let maximumPictureWidth = min(available.width - sidebar, available.height * aspect)
-        let desiredPictureWidth = widthDriven ? proposed.width - sidebar : targetWidth
-        let pictureWidth = min(maximumPictureWidth, max(minimumPictureWidth, desiredPictureWidth))
-        return CGSize(width: min(available.width, max(minimum.width, pictureWidth) + sidebar),
+        let maximumPictureWidth = min(available.width, available.height * aspect)
+        let pictureWidth = min(maximumPictureWidth, max(minimumPictureWidth, targetWidth))
+        return CGSize(width: min(available.width, max(minimum.width, pictureWidth)),
                       height: min(available.height, max(minimum.height, pictureWidth / aspect)))
     }
 }
