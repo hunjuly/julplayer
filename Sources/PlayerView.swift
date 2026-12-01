@@ -250,7 +250,7 @@ private struct Controls: View {
             PlayerSlider(
                 value: session.duration > 0 ? session.position / session.duration : 0,
                 tint: .white.opacity(0.55), name: "재생 위치", reading: elapsed,
-                trackHeight: 7, thumbDiameter: 14, hitHeight: 32,
+                trackOpacity: 0.85, trackHeight: 7, thumbDiameter: 14, hitHeight: 32,
                 hoverLabel: { timecode($0 * session.duration) },
                 change: { session.seek(to: $0 * session.duration) },
                 tracking: { session.scrubbing = $0 }
@@ -263,13 +263,12 @@ private struct Controls: View {
         }
         .font(.system(size: 11, weight: .medium, design: .monospaced))
         .foregroundStyle(.white.opacity(0.96))
-        .footerShadow()
     }
 
     private func timeLabel(_ value: String, matching other: String, alignment: Alignment) -> some View {
         ZStack(alignment: alignment) {
             Text(verbatim: other).hidden().accessibilityHidden(true)
-            Text(verbatim: value)
+            Text(verbatim: value).footerShadow()
         }
         .fixedSize()
     }
@@ -422,6 +421,7 @@ private struct PlayerSlider: View {
     let tint: Color
     let name: String
     let reading: String
+    var trackOpacity = 1.0
     var trackHeight: CGFloat = 3
     var thumbDiameter: CGFloat = 8
     var hitHeight: CGFloat = 21
@@ -443,10 +443,10 @@ private struct PlayerSlider: View {
             let thickness = prominent ? trackHeight + 1 : trackHeight
             let diameter = prominent ? activeThumbDiameter : thumbDiameter
             ZStack {
-                Capsule().fill(.white.opacity(0.40))
+                Capsule().fill(.white.opacity(0.40 * trackOpacity))
                     .frame(width: span, height: thickness)
                     .position(x: inset + span / 2, y: y)
-                Capsule().fill(tint)
+                Capsule().fill(tint.opacity(trackOpacity))
                     .frame(width: span * fraction, height: thickness)
                     .position(x: inset + span * fraction / 2, y: y)
                 Circle().fill(tint).frame(width: diameter, height: diameter)
