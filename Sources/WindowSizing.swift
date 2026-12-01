@@ -1,24 +1,30 @@
 import AppKit
 
-enum WindowSizePreset: Int, CaseIterable {
-    case minimum = 0, half, actual, double
+enum WindowSizePreset: String, CaseIterable {
+    case minimum = "", half = "`", actual = "1", oneAndAHalf = "2", double = "3", triple = "4"
 
     var scale: CGFloat? {
         switch self {
         case .minimum: return nil
         case .half: return 0.5
         case .actual: return 1
+        case .oneAndAHalf: return 1.5
         case .double: return 2
+        case .triple: return 3
         }
     }
 
     var menuTitle: String {
-        switch self {
-        case .minimum: return "최소 창 크기"
-        case .half: return "영상 크기 50%"
-        case .actual: return "영상 크기 100%"
-        case .double: return "영상 크기 200%"
-        }
+        guard let scale else { return "최소 창 크기" }
+        return "영상 크기 \(Int(scale * 100))%"
+    }
+
+    static func shortcut(key: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Self? {
+        guard modifiers.isEmpty || modifiers == .shift else { return nil }
+        // The key below Escape can send a grave accent, won sign or tilde depending on the input source.
+        if keyCode == 50 || ["`", "₩", "￦", "~"].contains(key) { return .half }
+        guard modifiers.isEmpty, !key.isEmpty else { return nil }
+        return Self(rawValue: key)
     }
 }
 
@@ -66,6 +72,7 @@ struct PlaybackControlLayout: Equatable {
     static let iconWidth: CGFloat = 29
     static let spacing: CGFloat = 3
     static let sectionGap: CGFloat = 8
+    static let barHeight: CGFloat = 68
     private static let sections: [[Item]] = [
         [.mute, .volume],
         [.previous, .back60, .back10, .play, .ahead10, .ahead60, .next],
@@ -77,54 +84,37 @@ struct PlaybackControlLayout: Equatable {
     ]
 
     let sound, transport, options: [Item]
-    let playOnly, stackedFooter: Bool
     let leadingSpan, trailingSpan: CGFloat
-    var barHeight: CGFloat { stackedFooter ? 68 : 42 }
 
     private static func rowWidth(_ group: [Item]) -> CGFloat {
         group.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, group.count - 1))
     }
 
-    private static func footerWidth(for items: Set<Item>, timeline: CGFloat) -> CGFloat {
-        var widths = sections.map { rowWidth($0.filter(items.contains)) }.filter { $0 > 0 }
-        if timeline > 0 { widths.append(timeline) }
+    private static func footerWidth(for items: Set<Item>) -> CGFloat {
+        let widths = sections.map { rowWidth($0.filter(items.contains)) }.filter { $0 > 0 }
         return widths.reduce(0, +) + sectionGap * CGFloat(max(0, widths.count - 1))
     }
 
-    init(size: CGSize, sourceIsHDR: Bool) {
-        let width = size.width
+    init(width: CGFloat, sourceIsHDR: Bool) {
         let available = max(0, width - 2 * Self.inset)
         let items = Set(Self.sections.joined().filter { sourceIsHDR || $0 != .brightness })
-        // Reserve the two short seeks beside play even in a short, narrow window.
-        let shortSeeks = Self.rowWidth([.back10, .play, .ahead10])
-        let minimumTimeline = min(150, max(0, available - shortSeeks - Self.sectionGap))
-        playOnly = width <= PlayerWindowLayout.minimumContent.width + 1
-        let fullTransport = Self.sections[1]
-        let fullToolsWidth = Self.footerWidth(for: items.subtracting(fullTransport), timeline: 0)
-        let fullSide = max(Self.rowWidth(fullTransport), fullToolsWidth) + Self.sectionGap
-        stackedFooter = !playOnly && size.height >= 220 && available - 2 * fullSide < 200
         var visible: Set<Item> = [.play]
-        if !playOnly {
+        if width > PlayerWindowLayout.minimumContent.width + 1 {
             for group in Self.priorities {
                 guard group.allSatisfy(items.contains) else { continue }
                 let candidate = visible.union(group)
-                if Self.footerWidth(for: candidate, timeline: stackedFooter ? 0 : minimumTimeline) <= available {
+                if Self.footerWidth(for: candidate) <= available {
                     visible = candidate
                 }
             }
         }
         sound = Self.sections[0].filter(visible.contains)
-        transport = fullTransport.filter(visible.contains)
+        transport = Self.sections[1].filter(visible.contains)
         options = Self.sections[2].filter(visible.contains)
-        let transportWidth = Self.rowWidth(transport)
         let soundWidth = sound.isEmpty ? 0 : Self.rowWidth(sound) + Self.sectionGap
         let optionsWidth = options.isEmpty ? 0 : Self.rowWidth(options) + Self.sectionGap
-        let left = stackedFooter ? soundWidth : transportWidth + Self.sectionGap
-        let right = optionsWidth + (stackedFooter ? 0 : soundWidth)
-        // Balance the sides around the timeline. In short windows, leave enough room to seek.
-        let sides = stackedFooter ? max(0, available - transportWidth)
-            : min(2 * max(left, right), max(0, available - minimumTimeline))
-        leadingSpan = min(max(sides / 2, left), max(0, sides - right))
+        let sides = max(0, available - Self.rowWidth(transport))
+        leadingSpan = min(max(sides / 2, soundWidth), max(0, sides - optionsWidth))
         trailingSpan = sides - leadingSpan
     }
 }

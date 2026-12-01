@@ -509,11 +509,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         sizeItem.submenu = sizes
         let view = menu("보기")
         for preset in WindowSizePreset.allCases {
-            let item = view.addItem(withTitle: preset.menuTitle, action: #selector(chooseWindowSize(_:)),
-                                    keyEquivalent: preset == .minimum ? "" : String(preset.rawValue))
-            item.keyEquivalentModifierMask = []
-            item.tag = preset.rawValue
-            item.target = self
+            add(view, preset.menuTitle, #selector(chooseWindowSize(_:)), key: preset.rawValue,
+                modifiers: [], target: self).representedObject = preset
         }
         view.addItem(.separator())
         add(view, "재생목록 열기/닫기", #selector(togglePlaylist), key: "l", modifiers: [], target: self)
@@ -555,12 +552,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
                 }
                 return nil
             }
-            guard modifiers.isEmpty else { return event }
-            if let digits = event.charactersIgnoringModifiers, let key = Int(digits),
-               let preset = WindowSizePreset(rawValue: key), preset != .minimum {
+            if let preset = WindowSizePreset.shortcut(key: event.charactersIgnoringModifiers ?? "",
+                                                      keyCode: event.keyCode, modifiers: modifiers) {
                 if !event.isARepeat { self.requestSize(preset) }
                 return nil
             }
+            guard modifiers.isEmpty else { return event }
             switch event.keyCode {
             case 51: if !event.isARepeat { self.deleteFile() }
             case 123: self.backward()
@@ -581,7 +578,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
 
     @objc private func openFiles() { session.openFiles() }
     @objc private func chooseWindowSize(_ sender: NSMenuItem) {
-        if let preset = WindowSizePreset(rawValue: sender.tag) { requestSize(preset) }
+        if let preset = sender.representedObject as? WindowSizePreset { requestSize(preset) }
     }
     @objc private func togglePlay() {
         if let playing = session.togglePlay() { session.showFeedback(playing ? "재생" : "일시 정지") }
@@ -651,9 +648,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             item.state = size == session.subtitleSize ? .on : .off
             return true
         }
-        if item.action == #selector(chooseWindowSize(_:)) {
+        if let preset = item.representedObject as? WindowSizePreset {
             return window?.isKeyWindow == true && window.attachedSheet == nil && session.panel == nil
-                && !(window.firstResponder is NSTextView) && (item.tag == WindowSizePreset.minimum.rawValue || session.current != nil)
+                && !(window.firstResponder is NSTextView) && (preset == .minimum || session.current != nil)
         }
         if item.action == #selector(audioPanel) || item.action == #selector(subtitlePanel) { return session.loaded }
         if [#selector(togglePlaylist), #selector(previousFile), #selector(nextFile), #selector(deleteFile), #selector(deleteFileImmediately),

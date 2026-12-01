@@ -47,8 +47,7 @@ struct PlayerView: View {
                             .frame(width: min(336, area.size.width * 0.78))
                             .background(PlayerHitArea { session.playlistArea = $0 })
                             .padding(.bottom, session.controlsVisible && session.selection != nil
-                                ? PlaybackControlLayout(size: CGSize(width: area.size.width, height: area.size.height + area.safeAreaInsets.top),
-                                                        sourceIsHDR: session.sourceIsHDR).barHeight : 0)
+                                ? PlaybackControlLayout.barHeight : 0)
                     }
                 }
                 .overlay(alignment: .top) {
@@ -80,7 +79,6 @@ struct PlayerView: View {
 
     private var video: some View {
         GeometryReader { proxy in
-            let layout = PlaybackControlLayout(size: proxy.size, sourceIsHDR: session.sourceIsHDR)
             let minimum = PlayerWindowLayout.minimumContent
             let atMinimum = proxy.size.width <= minimum.width + 1 && proxy.size.height <= minimum.height + 1
             let smallPicture = atMinimum ? session.smallPictureSize : nil
@@ -122,13 +120,13 @@ struct PlayerView: View {
                 if session.selection != nil {
                     ZStack(alignment: .bottom) {
                         if session.controlsVisible {
-                            Controls(session: session, layout: layout)
+                            Controls(session: session, layout: PlaybackControlLayout(width: proxy.size.width, sourceIsHDR: session.sourceIsHDR))
                                 .background(PlayerHitArea { session.playbackBarArea = $0 })
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: layout.barHeight, alignment: .bottom)
+                    .frame(height: PlaybackControlLayout.barHeight, alignment: .bottom)
                     .allowsHitTesting(session.controlsVisible)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: session.controlsVisible)
                     .backgroundPreferenceValue(HDRButtonBounds.self) { bounds in
@@ -218,7 +216,6 @@ private extension View {
 private struct Controls: View {
     @ObservedObject var session: PlayerSession
     let layout: PlaybackControlLayout
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var volumeSymbol: String {
         if session.volume == 0 { return "speaker.slash.fill" }
@@ -227,37 +224,22 @@ private struct Controls: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if layout.playOnly {
-                control(.play)
-            } else {
-                if layout.stackedFooter { timeline }
-                HStack(spacing: 0) {
-                    if layout.stackedFooter {
-                        row(layout.sound).footerShadow()
-                            .frame(width: layout.leadingSpan, alignment: .leading)
-                        row(layout.transport)
-                    } else {
-                        row(layout.transport)
-                            .frame(width: layout.leadingSpan, alignment: .leading)
-                        timeline
-                    }
-                    HStack(spacing: PlaybackControlLayout.sectionGap) {
-                        if !layout.stackedFooter && !layout.sound.isEmpty { row(layout.sound) }
-                        if !layout.options.isEmpty { row(layout.options) }
-                    }
-                    .footerShadow()
+            timeline
+            HStack(spacing: 0) {
+                row(layout.sound).footerShadow()
+                    .frame(width: layout.leadingSpan, alignment: .leading)
+                row(layout.transport)
+                row(layout.options).footerShadow()
                     .frame(width: layout.trailingSpan, alignment: .trailing)
-                }
             }
         }
         .padding(.horizontal, PlaybackControlLayout.inset)
         .frame(maxWidth: .infinity)
-        .frame(height: layout.barHeight)
+        .frame(height: PlaybackControlLayout.barHeight)
         .background {
             VideoWindowGestures(fullScreenOnDoubleClick: false).accessibilityHidden(true)
         }
         .background { PanelBackground(atTop: false) }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: layout.stackedFooter)
     }
 
     private var timeline: some View {
@@ -604,17 +586,10 @@ private struct PlaylistOverlay: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 0) {
-            Button(action: session.dismissPlaylist) {
-                Image(systemName: "xmark").frame(width: 28, height: 26)
-            }
-            .buttonStyle(.plain).padding(4)
-            .accessibilityLabel("재생목록 닫기").help("재생목록 닫기 (Esc)")
-            Playlist(session: session)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(reduceTransparency ? Color(white: 0.12) : Color.black.opacity(0.60))
-        .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(0.16)).frame(width: 1).allowsHitTesting(false) }
+        Playlist(session: session)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(reduceTransparency ? Color(white: 0.12) : Color.black.opacity(0.60))
+            .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(0.16)).frame(width: 1).allowsHitTesting(false) }
     }
 }
 
