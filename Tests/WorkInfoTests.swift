@@ -3,6 +3,88 @@
 // Pass a writable SMB directory as the first argument to test Finder visibility on that share.
 import Foundation
 
+// Exercise both catalogue and web-search entry points using the same structured output as the API.
+private final class ReceptionFixture: URLProtocol {
+    static let official = "https://studio.example/harbor"
+    static let viewers = "https://viewers.example/harbor/reviews"
+    static let individual = "https://anilist.co/review/7"
+    static let reaction = "관람평에서는 수작이라는 평이 많습니다. 배가 끊긴 밤의 구조 장면이 특히 긴장된다는 이야기가 반복됩니다."
+    static let plot = "마지막 배가 떠난 섬에서 등대를 지키는 수진은 낯선 배의 구조 신호를 듣습니다. 폭풍이 오기 전에 배를 찾으려 하지만 무전기가 고장 납니다."
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let body: Data
+        if let data = request.httpBody { body = data }
+        else {
+            let stream = request.httpBodyStream!
+            stream.open()
+            defer { stream.close() }
+            var data = Data(), bytes = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                precondition(count >= 0)
+                if count == 0 { break }
+                data.append(contentsOf: bytes.prefix(count))
+            }
+            body = data
+        }
+        let input = try! JSONSerialization.jsonObject(with: body) as! [String: Any]
+        let url = request.url!
+        let result: [String: Any]
+        if url.host == "graphql.anilist.co" {
+            let title = (input["variables"] as! [String: String])["search"]!
+            let bins: [[String: Int]]
+            switch title {
+            case "Low scores": bins = [["score": 40, "amount": 80], ["score": 70, "amount": 20]]
+            case "Few votes": bins = [["score": 100, "amount": 2]]
+            case "Missing bin": bins = [["amount": 20]]
+            default: bins = [["score": 80, "amount": 7], ["score": 40, "amount": 3]]
+            }
+            let anime: [String: Any] = [
+                "id": 7, "title": ["english": title], "siteUrl": Self.official, "format": "TV",
+                "description": "A lighthouse keeper hears a distress call.", "startDate": ["year": 2020], "averageScore": 76,
+                "reviews": ["nodes": [["siteUrl": Self.individual]]],
+                "stats": ["scoreDistribution": bins],
+            ]
+            result = ["data": ["Page": ["media": [anime]]]]
+        } else {
+            precondition(url.path == "/v1/responses" && input["tool_choice"] as? String == "required")
+            let query = input["input"] as! String
+            let context = (try? JSONSerialization.jsonObject(with: Data(query.utf8))) as? [String: Any]
+            let title = context?["title"] as? String ?? query
+            if let context {
+                precondition(context["viewerReviewURLs"] as? [String] == [Self.individual])
+                precondition(context["distribution"] as? String != nil && context["season"] as? Int == 1)
+            }
+            let invented = "https://invented.example/harbor"
+            var audience: [String: Any] = ["summary": Self.reaction, "overviewURL": Self.viewers + "?utm_source=test", "reviewURLs": [Self.individual]]
+            if title == "Unverified overview" { audience["overviewURL"] = invented }
+            if title == "Missing review" { audience["reviewURLs"] = [invented] }
+            if title == "Individual only" { audience["overviewURL"] = Self.individual }
+            let guide: [String: Any] = ["audience": title == "No public feedback" ? NSNull() as Any : audience,
+                                        "synopsis": Self.plot, "spoiler": "결말 해설.", "urls": [Self.official]]
+            let work: [String: Any] = [
+                "title": title, "format": "영화", "year": 2020, "genres": "드라마", "credits": "", "length": "",
+                "rating": "관객 8/10", "ratingURL": Self.viewers, "synopsis": Self.plot,
+                "urls": [Self.official, Self.viewers], "guide": guide,
+            ]
+            let answer: [String: Any] = context == nil ? ["works": [work]] : guide
+            let text = String(decoding: try! JSONSerialization.data(withJSONObject: answer), as: UTF8.self)
+            let sources = [Self.official, Self.viewers, Self.individual].map { ["url": $0] }
+            result = ["status": "completed", "output": [
+                ["type": "web_search_call", "action": ["sources": sources]],
+                ["type": "message", "content": [["type": "output_text", "text": text]]],
+            ]]
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: result))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 @main
 enum WorkInfoTests {
     static func checkRatings() throws {
@@ -23,59 +105,51 @@ enum WorkInfoTests {
             let text = work.markdown()
             let header = "# Example\n\n**평점**  \(rating ?? WorkInfoDocument.noRating)\n\n"
             precondition(text.hasPrefix(header) && WorkInfoDocument(text).rating == rating)
-            let korean = try SavedIntroduction.adding("한국어 소개.", to: text, expected: work.synopsis)
-            precondition(korean.hasPrefix(header) && WorkInfoDocument(korean).rating == rating)
         }
     }
 
-    static func checkGuides() throws {
-        let review = URL(string: "https://example.org/review")!
-        let guide = WorkGuide(synopsis: "두 사람의 출발점.\n\n초반의 분위기.", verdict: "느린 호흡을 좋아한다면 볼 만하다.",
-                              craft: "긴 쇼트가 관찰할 시간을 준다.", review: nil, spoiler: "결말에 관한 해석.", sources: [review])
-        var work = WorkRecord(id: "test", title: "Example", aliases: [], year: 2020, format: "영화", rating: "8/10",
-                              fields: [("출시 연도", "2020년")], synopsis: "Original synopsis.", sources: [review])
-        let raw = work.markdown()
-        work.guide = guide
-        let rich = work.markdown()
+    static func checkGuides() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ReceptionFixture.self]
+        let api = MediaAPI(session: URLSession(configuration: config))
+        let works = try await WorkLookup.anime(query: "Harbor", api: api)
+        var anime = works.first!
+        precondition(anime.distribution?.contains("70%가 80~100점") == true && anime.viewerReviewURLs.count == 1)
+        precondition(anime.markdown().contains(anime.distribution!) && anime.markdown().contains(anime.synopsis))
+
+        anime.guide = try await WorkLookup.guide(for: anime, season: 1, key: "fixture", api: api)
+        let rich = anime.markdown(season: 1)
         let parsed = WorkInfoDocument(rich)
-        precondition(parsed.hasGuide && parsed.rating == "8/10" && parsed.catalogueFacts == ["- **출시 연도**  2020년"])
-        precondition(parsed.bodyLines.firstIndex(of: WorkGuide.verdictHeading)! < parsed.bodyLines.firstIndex(of: "## 줄거리와 분위기")!)
-        precondition(!parsed.bodyLines.contains(guide.spoiler!) && parsed.spoilerLines.contains(guide.spoiler!))
-        precondition(parsed.sources == [review])
-        precondition(rich.hasSuffix("## 스포일러 주의\n\n결말에 관한 해석.\n"))
-        precondition(rich.components(separatedBy: review.absoluteString).count == 2)
-        precondition(WorkInfoDocument(raw).spoilerLines.isEmpty)
+        let headings = parsed.bodyLines.filter { $0.hasPrefix("## ") }
+        precondition(headings == [WorkGuide.audienceHeading, WorkGuide.synopsisHeading, "## 기본 정보", "## 출처"])
+        precondition(parsed.rating == anime.rating && parsed.bodyLines.contains(ReceptionFixture.reaction))
+        precondition(parsed.bodyLines.contains(ReceptionFixture.plot) && parsed.bodyLines.contains("- **시즌**  1"))
+        precondition(anime.guide?.audience?.sources.map(\.absoluteString) == [ReceptionFixture.viewers, ReceptionFixture.individual])
+        precondition(parsed.spoilerLines.contains("결말 해설.") && !parsed.bodyLines.contains("결말 해설."))
 
-        for synopsis in ["Original synopsis.", "내가 작성한 기존 소개."] {
-            let old = raw.replacingOccurrences(of: "Original synopsis.", with: synopsis)
-            let notes = "\n## 메모\n\n직접 쓴 메모.\n"
-            let crlf = (old + notes).replacingOccurrences(of: "\n", with: "\r\n")
-            let updated = try guide.adding(to: crlf, title: "Example", original: synopsis)
-            let lf = updated.replacingOccurrences(of: "\r\n", with: "\n")
-            precondition(!lf.contains("\r") && !updated.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
-            precondition(lf.contains(notes) && lf.contains("## 줄거리와 분위기\n\n" + guide.synopsis))
-            let heading = synopsis == "Original synopsis." ? "## 원문 소개" : "## 기존 소개"
-            precondition(lf.contains(heading + "\n\n" + synopsis) && lf.hasSuffix("## 스포일러 주의\n\n결말에 관한 해석.\n"))
-            let repeated = try guide.adding(to: updated, title: "Example", original: synopsis)
-            precondition(repeated == updated)
+        for query in ["Unverified overview", "Missing review", "No public feedback"] {
+            let movies = try await WorkLookup.web(query: query, key: "fixture", api: api)
+            let film = movies.first!
+            precondition(film.guide != nil && film.guide?.audience == nil && film.guide?.synopsis == ReceptionFixture.plot)
+            precondition(film.markdown().contains("관람평을 확인하지 못했습니다") && !film.markdown().contains(ReceptionFixture.reaction))
+            precondition(!film.markdown().contains("invented.example"))
         }
-        let quiet = WorkGuide(synopsis: "소개", verdict: "판단", craft: "연출", review: nil, spoiler: nil, sources: [])
-        let noSpoiler = try quiet.adding(to: raw, title: "Example", original: work.synopsis)
-        precondition(!noSpoiler.contains(WorkGuide.spoilerHeading))
-        let annotated = raw + "\n## 스포일러 주의\n\n직접 쓴 결말 메모.\n"
-        let withBoth = try guide.adding(to: annotated, title: "Example", original: work.synopsis)
-        let spoilers = WorkInfoDocument(withBoth).spoilerLines
-        precondition(spoilers.contains("직접 쓴 결말 메모.") && spoilers.contains(guide.spoiler!))
-        precondition(withBoth.components(separatedBy: WorkGuide.spoilerHeading).count == 2)
-        do {
-            _ = try guide.adding(to: raw, title: "Example", original: "이전 버전")
-            preconditionFailure("Changed introduction was overwritten")
-        } catch is MediaToolError {}
+        let individual = try await WorkLookup.anime(query: "Individual only", api: api).first!
+        let guide = try await WorkLookup.guide(for: individual, season: 1, key: "fixture", api: api)
+        precondition(guide.audience == nil && guide.audienceText(distribution: individual.distribution).contains("70%"))
+        let low = try await WorkLookup.anime(query: "Low scores", api: api).first!
+        precondition(low.distribution?.contains("80%가 50점 이하") == true)
+        let sparse = try await WorkLookup.anime(query: "Few votes", api: api).first!
+        precondition(sparse.distribution?.contains("평가가 2건") == true)
+        let incomplete = try await WorkLookup.anime(query: "Missing bin", api: api).first!
+        precondition(incomplete.distribution == nil && incomplete.rating?.contains("20명") == true)
+        let films = try await WorkLookup.web(query: "Harbor", key: "fixture", api: api)
+        precondition(films.first?.guide?.audience?.summary == ReceptionFixture.reaction && films.first?.rating == "관객 8/10")
     }
 
-    static func main() throws {
+    static func main() async throws {
         try checkRatings()
-        try checkGuides()
+        try await checkGuides()
         let files = FileManager.default
         let base = CommandLine.arguments.dropFirst().first.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? files.temporaryDirectory
         let root = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -107,7 +181,7 @@ enum WorkInfoTests {
         precondition(standalone.title == "Another Movie" && standalone.year == 1998)
         precondition(standalone.document.lastPathComponent == "Another Movie (1998) [1080p].md")
 
-        let original = "# Example\n\n## 줄거리와 분위기\n\nOriginal synopsis.\n\n## 출처\n\n- AniList\n"
+        let original = "# Example\n\n## 배경과 줄거리\n\nOriginal synopsis.\n"
         let url = first.document
         let created = try SidecarFile.create(original, at: url)
         let overwritten = try SidecarFile.create("duplicate", at: url)
@@ -121,22 +195,8 @@ enum WorkInfoTests {
         }
         let afterCreation = try visibleFiles()
         precondition(afterCreation.contains(url.lastPathComponent) && afterCreation.contains(subtitle.lastPathComponent))
-        let notes = "\n직접 추가한 메모\n"
-        try (original + notes).write(to: url, atomically: true, encoding: .utf8)
-        var legacyFile = url
-        var attributes = URLResourceValues()
-        attributes.isHidden = true
-        try legacyFile.setResourceValues(attributes)
-        let whileHidden = try visibleFiles()
-        precondition(!whileHidden.contains(url.lastPathComponent))
-        let translated = try SidecarFile.update(url) { text in
-            try SavedIntroduction.adding("한국어 소개.", to: text, expected: "Original synopsis.")
-        }
         let saved = try SidecarFile.read(url)
-        precondition(saved == translated && translated.contains("## 원문 소개\n\nOriginal synopsis.") && translated.hasSuffix(notes))
-        precondition(SavedIntroduction(translated)?.needsTranslation == false)
-        let afterUpdate = try visibleFiles()
-        precondition(afterUpdate.contains(url.lastPathComponent))
+        precondition(saved == original)
         print("Work information regression tests passed.")
     }
 }

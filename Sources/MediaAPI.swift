@@ -106,24 +106,6 @@ enum SidecarFile {
         try? file.setResourceValues(values)
     }
 
-    static func update(_ url: URL, edit: (String) throws -> String) throws -> String {
-        let coordinator = NSFileCoordinator()
-        var coordinationError: NSError?
-        var result: Result<String, Error>?
-        coordinator.coordinate(writingItemAt: url, options: .forMerging, error: &coordinationError) { target in
-            result = Result {
-                let current = try String(contentsOf: target, encoding: .utf8)
-                let updated = try edit(current)
-                try updated.write(to: target, atomically: true, encoding: .utf8)
-                makeVisible(target)
-                return updated
-            }
-        }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw MediaToolError("작품 정보 파일을 갱신할 수 없습니다.") }
-        return try result.get()
-    }
-
     static func read(_ url: URL) throws -> String? {
         do { return try String(contentsOf: url, encoding: .utf8) } catch let error as CocoaError
             where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile

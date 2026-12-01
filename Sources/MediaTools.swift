@@ -153,47 +153,13 @@ final class WorkInfoModel: ObservableObject {
         run("작성 중") { try await self.finish(record, credential: original ? nil : try self.key()) }
     }
 
-    var guideActionTitle: String? {
-        let saved = WorkInfoDocument(document)
-        guard savedURL != nil, saved.title != nil, !saved.hasGuide else { return nil }
-        return SavedIntroduction(document)?.needsTranslation == true ? "한국어 소개 추가" : "상세 소개 추가"
-    }
-
-    func addGuide(settings: @escaping () -> Void) {
-        let saved = WorkInfoDocument(document)
-        guard let url = savedURL, let title = saved.title, let identity, !saved.hasGuide else { return }
-        let introduction = SavedIntroduction(document)
-        let sourceSynopsis = introduction.flatMap { $0.needsTranslation ? $0.original : nil } ?? ""
-        run("작성 중") {
-            guard let credential = try self.key() else {
-                self.status = ""
-                settings()
-                return
-            }
-            let guide = try await WorkLookup.guide(
-                title: title, year: identity.year, season: identity.season, synopsis: sourceSynopsis,
-                facts: saved.catalogueFacts, sources: saved.sources, key: credential, api: self.api)
-            try Task.checkCancellation()
-            let updated = try await Task.detached(priority: .userInitiated) {
-                try SidecarFile.update(url) { current in
-                    try guide.adding(to: current, title: title, original: introduction?.original)
-                }
-            }.value
-            try Task.checkCancellation()
-            self.document = updated
-            self.status = ""
-        }
-    }
-
     private func finish(_ record: WorkRecord, credential: String?) async throws {
         guard let identity else { return }
         let target = identity.document
         var selected = record
         if selected.guide == nil, let credential {
             status = "작성 중"
-            selected.guide = try await WorkLookup.guide(
-                title: record.title, year: record.year, season: identity.season, synopsis: record.synopsis,
-                facts: record.fields.map { "\($0.0) \($0.1)" }, sources: record.sources, key: credential, api: api)
+            selected.guide = try await WorkLookup.guide(for: record, season: identity.season, key: credential, api: api)
         }
         try Task.checkCancellation()
         let content = selected.markdown(season: identity.season)
@@ -347,11 +313,6 @@ struct WorkInfoView: View {
         if let url = model.savedURL {
             Divider()
             SavedFileRow(url: url)
-            if model.busy {
-                progress
-            } else if let title = model.guideActionTitle {
-                Button(title) { model.addGuide(settings: settings) }
-            }
         }
     }
 
