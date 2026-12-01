@@ -249,7 +249,7 @@ private struct Controls: View {
             timeLabel(elapsed, matching: total, alignment: .trailing)
             PlayerSlider(
                 value: session.duration > 0 ? session.position / session.duration : 0,
-                tint: .white.opacity(0.55), name: "재생 위치", reading: elapsed,
+                tint: .white.opacity(0.55), thumbTint: .white, name: "재생 위치", reading: elapsed,
                 trackOpacity: 0.85, trackHeight: 7, thumbDiameter: 14, hitHeight: 32,
                 hoverLabel: { timecode($0 * session.duration) },
                 change: { session.seek(to: $0 * session.duration) },
@@ -419,6 +419,7 @@ private struct HUDButtonStyle: ButtonStyle {
 private struct PlayerSlider: View {
     let value: Double
     let tint: Color
+    var thumbTint: Color?
     let name: String
     let reading: String
     var trackOpacity = 1.0
@@ -449,7 +450,7 @@ private struct PlayerSlider: View {
                 Capsule().fill(tint.opacity(trackOpacity))
                     .frame(width: span * fraction, height: thickness)
                     .position(x: inset + span * fraction / 2, y: y)
-                Circle().fill(tint).frame(width: diameter, height: diameter)
+                Circle().fill(thumbTint ?? tint).frame(width: diameter, height: diameter)
                     .position(x: x, y: y)
                 if let hover, let hoverLabel {
                     Text(hoverLabel(hover)).font(.system(size: 10, weight: .medium, design: .monospaced))
