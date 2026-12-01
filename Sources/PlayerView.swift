@@ -250,7 +250,8 @@ private struct Controls: View {
             PlayerSlider(
                 value: session.duration > 0 ? session.position / session.duration : 0,
                 tint: .white.opacity(0.55), thumbTint: .white, name: "재생 위치", reading: elapsed,
-                trackOpacity: 0.85, trackHeight: 7, thumbDiameter: 14, hitHeight: 32,
+                trackOpacity: 0.85, trackHeight: 5, activeTrackHeight: 7,
+                thumbDiameter: 12, horizontalInset: 8, hitHeight: 32,
                 hoverLabel: { timecode($0 * session.duration) },
                 change: { session.seek(to: $0 * session.duration) },
                 tracking: { session.scrubbing = $0 }
@@ -424,7 +425,10 @@ private struct PlayerSlider: View {
     let reading: String
     var trackOpacity = 1.0
     var trackHeight: CGFloat = 3
+    var activeTrackHeight: CGFloat = 4
     var thumbDiameter: CGFloat = 8
+    // Keep horizontal seek positions independent of the drawn thumb size.
+    var horizontalInset: CGFloat = 5
     var hitHeight: CGFloat = 21
     var hoverLabel: ((Double) -> String)?
     let change: (Double) -> Void
@@ -435,28 +439,27 @@ private struct PlayerSlider: View {
     var body: some View {
         GeometryReader { proxy in
             let activeThumbDiameter = thumbDiameter + 2
-            let inset = activeThumbDiameter / 2
-            let span = max(1, proxy.size.width - 2 * inset)
+            let span = max(1, proxy.size.width - 2 * horizontalInset)
             let fraction = min(1, max(0, value))
-            let x = inset + fraction * span
+            let x = horizontalInset + fraction * span
             let y = proxy.size.height / 2
             let prominent = hover != nil || dragging
-            let thickness = prominent ? trackHeight + 1 : trackHeight
+            let thickness = prominent ? activeTrackHeight : trackHeight
             let diameter = prominent ? activeThumbDiameter : thumbDiameter
             ZStack {
                 Capsule().fill(.white.opacity(0.40 * trackOpacity))
                     .frame(width: span, height: thickness)
-                    .position(x: inset + span / 2, y: y)
+                    .position(x: horizontalInset + span / 2, y: y)
                 Capsule().fill(tint.opacity(trackOpacity))
                     .frame(width: span * fraction, height: thickness)
-                    .position(x: inset + span * fraction / 2, y: y)
+                    .position(x: horizontalInset + span * fraction / 2, y: y)
                 Circle().fill(thumbTint ?? tint).frame(width: diameter, height: diameter)
                     .position(x: x, y: y)
                 if let hover, let hoverLabel {
                     Text(hoverLabel(hover)).font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 3)
                         .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 4))
-                        .fixedSize().position(x: max(20, min(proxy.size.width - 20, inset + hover * span)), y: -10)
+                        .fixedSize().position(x: max(20, min(proxy.size.width - 20, horizontalInset + hover * span)), y: -10)
                         .allowsHitTesting(false)
                 }
             }
@@ -464,14 +467,14 @@ private struct PlayerSlider: View {
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
-                case .active(let point): hover = min(1, max(0, (point.x - inset) / span))
+                case .active(let point): hover = min(1, max(0, (point.x - horizontalInset) / span))
                 case .ended: hover = nil
                 }
             }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { event in
                     if !dragging { dragging = true; tracking(true) }
-                    change(min(1, max(0, (event.location.x - inset) / span)))
+                    change(min(1, max(0, (event.location.x - horizontalInset) / span)))
                 }
                 .onEnded { _ in dragging = false; tracking(false) })
         }
