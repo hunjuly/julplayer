@@ -14,7 +14,6 @@ private struct HDRButtonBounds: PreferenceKey {
 
 struct PlayerView: View {
     @ObservedObject var session: PlayerSession
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if #available(macOS 14, *) {
@@ -55,7 +54,6 @@ struct PlayerView: View {
                         .frame(height: area.safeAreaInsets.top)
                         .offset(y: -area.safeAreaInsets.top)
                         .opacity(session.controlsVisible ? 1 : 0)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: session.controlsVisible)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -121,14 +119,12 @@ struct PlayerView: View {
                     ZStack(alignment: .bottom) {
                         if session.controlsVisible {
                             Controls(session: session, layout: PlaybackControlLayout(width: proxy.size.width, sourceIsHDR: session.sourceIsHDR))
-                                .background(PlayerHitArea { session.playbackBarArea = $0 })
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                                .transition(.identity)
                         }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: PlaybackControlLayout.barHeight, alignment: .bottom)
                     .allowsHitTesting(session.controlsVisible)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: session.controlsVisible)
                     .backgroundPreferenceValue(HDRButtonBounds.self) { bounds in
                         GeometryReader { geometry in
                             let anchor: PopoverAttachmentAnchor = session.panel == .brightness
@@ -287,10 +283,11 @@ private struct Controls: View {
     private func control(_ item: PlaybackControlLayout.Item) -> some View {
         switch item {
         case .mute:
-            IconControl(volumeSymbol, label: session.volume == 0 ? "음소거 해제 (M)" : "음소거 (M)", action: session.toggleMute)
+            IconControl(volumeSymbol, label: session.volume == 0 ? "음소거 해제" : "음소거", action: session.toggleMute)
         case .volume:
             PlayerSlider(value: session.volume, tint: .white.opacity(0.86), name: "볼륨",
-                         reading: "\(session.volumePercent)%", change: session.setVolume)
+                         reading: "\(session.volumePercent)%", change: session.setVolume,
+                         tracking: { session.adjustingVolume = $0 })
         case .brightness:
             Button { session.panel = .brightness } label: {
                 HStack(spacing: 3) {
@@ -479,6 +476,7 @@ private struct PlayerSlider: View {
                 .onEnded { _ in dragging = false; tracking(false) })
         }
         .frame(height: hitHeight)
+        .onDisappear { if dragging { tracking(false) } }
         .accessibilityRepresentation {
             Slider(value: Binding(get: { value }, set: change), in: 0...1) { Text(name) }
                 .accessibilityValue(reading)

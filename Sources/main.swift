@@ -16,12 +16,8 @@ private final class PlayerWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         let host = contentView as? PlayerHost
-        switch event.type {
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
             dismissPlaylistAfterClick = host?.isOutsidePlaylist(event) == true
-        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            host?.pointerMoved(with: event)
-        default: break
         }
         if event.type == .scrollWheel, host?.adjustVolume(for: event) == true { return }
         if event.type == .leftMouseDown { mouseDownLocation = convertPoint(toScreen: event.locationInWindow) }
@@ -48,8 +44,15 @@ private final class PlayerWindow: NSWindow {
 @MainActor
 private final class PlayerHost: NSHostingView<PlayerView> {
     private var session: PlayerSession { rootView.session }
-    private var lastPointerLocation = NSEvent.mouseLocation
+    private lazy var pointerTracking = NSTrackingArea(rect: .zero,
+        options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .enabledDuringMouseDrag],
+        owner: self, userInfo: nil)
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if !trackingAreas.contains(pointerTracking) { addTrackingArea(pointerTracking) }
+    }
 
     private func contains(_ event: NSEvent, in view: NSView?) -> Bool {
         guard let view, let window, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return false }
@@ -60,15 +63,6 @@ private final class PlayerHost: NSHostingView<PlayerView> {
         guard session.playlistVisible, !contains(event, in: session.playlistArea) else { return false }
         let toggle = window?.toolbar?.visibleItems?.first { $0.itemIdentifier == .playlist }
         return !contains(event, in: toggle?.view)
-    }
-
-    func pointerMoved(with event: NSEvent) {
-        let point = NSEvent.mouseLocation
-        defer { lastPointerLocation = point }
-        guard point != lastPointerLocation, let window, event.window === window,
-              window.isVisible, !window.isMiniaturized, window.frame.contains(point),
-              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        session.pointerMoved()
     }
 
     func adjustVolume(for event: NSEvent) -> Bool {
@@ -194,7 +188,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         pendingURLs.removeAll()
         updateTitle()
         updateWindowState()
-        installShortcuts()
+        installEventMonitor()
         window.makeKeyAndOrderFront(nil)
         _ = window.makeFirstResponder(host)
         NSApp.activate(ignoringOtherApps: true)
@@ -204,7 +198,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     func applicationWillResignActive(_ notification: Notification) { session.dismissPlaylist(); setPlaybackCursorHidden(false) }
     func windowDidResignKey(_ notification: Notification) { session.dismissPlaylist(); setPlaybackCursorHidden(false) }
     func windowWillMiniaturize(_ notification: Notification) { session.dismissPlaylist() }
-    func windowDidBecomeKey(_ notification: Notification) { updateWindowState() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        session.updateControlsForPointer()
+        updateWindowState()
+    }
     func windowWillClose(_ notification: Notification) {
         session.setPlaying(false)
         session.dismissPlaylist()
@@ -271,6 +268,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             guard let self, self.changingFullScreen else { return }
             self.changingFullScreen = false
             self.applyWindowSize()
+            self.session.updateControlsForPointer()
             self.updateWindowState()
             self.session.pip?.fullScreenTransitionFinished()
         }
@@ -349,7 +347,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private func updateWindowState() {
         guard let window else { return }
         let visible = session.controlsVisible
-        if window.toolbar?.isVisible != visible { window.toolbar?.isVisible = visible }
+        if let toolbar = window.toolbar, toolbar.isVisible != visible {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                toolbar.isVisible = visible
+            }
+        }
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = !visible
         }
@@ -357,7 +361,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             let hasVideo = session.loaded && session.videoDisplaySize != nil && session.pip?.isSupported == true
             yellow.target = self
             yellow.action = #selector(minimizeOrShowPiP(_:))
-            yellow.toolTip = hasVideo ? "화면 속 화면 (P)" : "최소화 (⌘M)"
+            yellow.toolTip = hasVideo ? "화면 속 화면 (P 또는 M)" : "최소화 (⌘M)"
             yellow.setAccessibilityLabel(hasVideo ? "화면 속 화면" : "최소화")
             yellow.isEnabled = hasVideo || !window.styleMask.contains(.fullScreen)
         }
@@ -369,14 +373,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         playlistItem?.toolTip = !session.playlistVisible ? "재생목록 열기 (L)" : "재생목록 닫기 (L)"
         playlistItem?.view?.toolTip = playlistItem?.toolTip
         window.toolbar?.validateVisibleItems()
-        let hideCursor = !visible && !session.pipActive && !changingFullScreen && !session.playlistVisible && session.panel == nil
-            && window.styleMask.contains(.fullScreen) && window.isKeyWindow && NSApp.isActive
-            && window.attachedSheet == nil && window.frame.contains(NSEvent.mouseLocation)
+        updatePlaybackCursor()
+    }
+
+    private func updatePlaybackCursor(at point: CGPoint = NSEvent.mouseLocation) {
+        let hideCursor = !session.controlsVisible && !session.pipActive && !changingFullScreen && !session.playlistVisible && session.panel == nil
+            && window.styleMask.contains(.fullScreen) && window.isKeyWindow && NSApp.isActive && window.attachedSheet == nil
+            && window.frame.contains(point) && NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber
         setPlaybackCursorHidden(hideCursor)
     }
 
     private func setPlaybackCursorHidden(_ hidden: Bool) {
-        guard hidden != cursorHiddenForPlayback else { return }
+        // Mouse movement releases AppKit's temporary hide while the pointer is over the video.
+        guard hidden || cursorHiddenForPlayback else { return }
         cursorHiddenForPlayback = hidden
         NSCursor.setHiddenUntilMouseMoves(hidden)
     }
@@ -497,7 +506,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         brightnessSlider.view = brightnessView
         brightnessMenu.addItem(brightnessSlider)
         brightnessItem.submenu = brightnessMenu
-        add(play, "음소거 전환", #selector(toggleMute), key: "m", modifiers: [], target: self)
+        add(play, "음소거 전환", #selector(toggleMute), target: self)
         add(play, "자막 켜기 / 끄기", #selector(toggleCaptions), key: "c", modifiers: [], target: self)
         add(play, "오디오 스트림 및 싱크", #selector(audioPanel), target: self)
         add(play, "자막 스트림 및 싱크", #selector(subtitlePanel), target: self)
@@ -516,6 +525,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         add(view, "재생목록 열기/닫기", #selector(togglePlaylist), key: "l", modifiers: [], target: self)
         add(view, "전체 화면 전환", #selector(fullScreen), key: "f", modifiers: [.control, .command], target: self)
         add(view, "화면 속 화면", #selector(togglePiP), key: "p", modifiers: [], target: self)
+        let pipAlias = add(view, "화면 속 화면", #selector(togglePiP), key: "m", modifiers: [], target: self)
+        pipAlias.isHidden = true
+        pipAlias.allowsKeyEquivalentWhenHidden = true
         let windows = menu("윈도우")
         add(windows, "최소화", #selector(minimizeWindow(_:)), key: "m", target: self)
         add(windows, "확대 / 축소", #selector(NSWindow.performZoom(_:)))
@@ -523,11 +535,27 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         NSApp.mainMenu = bar
     }
 
-    private func installShortcuts() {
-        events = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.window, self.window.attachedSheet == nil, self.session.panel == nil else { return event }
+    private func installEventMonitor() {
+        let mask: NSEvent.EventTypeMask = [.keyDown, .mouseEntered, .mouseExited, .mouseMoved,
+                                            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        events = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self else { return event }
+            if event.type != .keyDown {
+                let point = NSEvent.mouseLocation
+                self.session.updateControlsForPointer(at: point)
+                self.updatePlaybackCursor(at: point)
+                return event
+            }
+            let playerEvent = event.window === self.window
+            let pipWithoutKeyWindow = self.session.pipActive && NSApp.keyWindow == nil
+            guard playerEvent || pipWithoutKeyWindow, self.window.attachedSheet == nil, self.session.panel == nil else { return event }
             let modifiers = event.modifierFlags.intersection([.command,.option,.control,.shift])
-            let editor = self.window.firstResponder as? NSTextView
+            let editor = event.window?.firstResponder as? NSTextView
+            if modifiers.isEmpty, editor == nil, event.keyCode == 35 || event.keyCode == 46 {
+                if !event.isARepeat { self.togglePiP() }
+                return nil
+            }
+            guard playerEvent else { return event }
             if event.keyCode == 53, modifiers.isEmpty, self.session.playlistVisible, editor?.hasMarkedText() != true {
                 self.session.dismissPlaylist()
                 return nil
@@ -565,10 +593,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             case 125: self.session.adjustVolume(by: -0.05)
             case 126: self.session.adjustVolume(by: 0.05)
             case 49: if !event.isARepeat { self.togglePlay() }
-            case 46: if !event.isARepeat { self.toggleMute() }
             case 8: if !event.isARepeat { self.toggleCaptions() }
             case 3, 36, 76: if !event.isARepeat { self.fullScreen() }
-            case 35: if !event.isARepeat { self.togglePiP() }
             case 37: if !event.isARepeat { self.togglePlaylist() }
             default: return event
             }
@@ -640,7 +666,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         if item.action == #selector(minimizeWindow(_:)) { return windowToMinimize != nil }
         if item.action == #selector(togglePiP) {
             item.state = session.pipActive ? .on : .off
-            return (session.loaded && NSApp.keyWindow === window) || (session.pipActive && NSApp.keyWindow == nil)
+            return window?.attachedSheet == nil && session.panel == nil
+                && ((session.loaded && NSApp.keyWindow === window) || (session.pipActive && NSApp.keyWindow == nil))
         }
         if item.keyEquivalentModifierMask.isEmpty && !item.keyEquivalent.isEmpty && NSApp.keyWindow !== window { return false }
         if item.action == #selector(associate(_:)) { return !associatingFiles }

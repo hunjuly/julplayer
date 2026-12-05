@@ -94,7 +94,12 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var streams: [MediaStream] = []
     @Published private(set) var subtitleDelay = 0.0
     @Published private(set) var audioDelay = 0.0
-    @Published var panel: PlaybackPanel? { didSet { windowStateChanged?() } }
+    @Published var panel: PlaybackPanel? {
+        didSet {
+            if oldValue != nil && panel == nil { updateControlsForPointer() }
+            windowStateChanged?()
+        }
+    }
     @Published private(set) var playlistVisible = false { didSet { windowStateChanged?() } }
     @Published var dropHint: String?
     @Published private(set) var controlsVisible = true { didSet { windowStateChanged?() } }
@@ -109,16 +114,15 @@ final class PlayerSession: ObservableObject {
     var windowStateChanged: (() -> Void)?
     weak var window: NSWindow?
     weak var playlistArea: NSView?
-    weak var playbackBarArea: NSView?
     @Published private(set) var videoDisplaySize: CGSize?
     var current: Clip? { clips.first { $0.id == selection } }
     var duration: Double { current?.duration ?? 0 }
     var volumePercent: Int { Int((volume * 100).rounded()) }
-    var scrubbing = false
+    var scrubbing = false { didSet { if oldValue && !scrubbing { updateControlsForPointer() } } }
+    var adjustingVolume = false { didSet { if oldValue && !adjustingVolume { updateControlsForPointer() } } }
     let engine: VideoEngine?
     private(set) var pip: PictureInPicture?
-    private static let controlsTimeout: TimeInterval = 2
-    private var lastPointerActivity = -TimeInterval.infinity
+    private var windowedTitleBarHeight: CGFloat = 40
     private var lastSeek: TimeInterval = 0
     private var seekCompletions: [() -> Void] = []
     private var noticeEnds = TimeInterval.infinity
@@ -183,31 +187,28 @@ final class PlayerSession: ObservableObject {
         finishPendingSeeks()
         engine?.shutdown()
     }
-    func pointerMoved() {
-        lastPointerActivity = ProcessInfo.processInfo.systemUptime
-        if !controlsVisible { controlsVisible = true }
+    func updateControlsForPointer(at point: CGPoint = NSEvent.mouseLocation) {
+        guard !scrubbing, !adjustingVolume, panel == nil, window?.attachedSheet == nil else { return }
+        let visible = selection == nil || pointerOverPlaybackBars(at: point)
+        if visible != controlsVisible { controlsVisible = visible }
     }
 
-    private func pointerOverPlaybackBars() -> Bool {
-        guard let window, window.isVisible, !window.isMiniaturized else { return false }
-        let screenPoint = NSEvent.mouseLocation
-        guard window.frame.contains(screenPoint) else { return false }
-        // AppKit can move the native toolbar into its own window in full screen.
-        if let button = window.standardWindowButton(.closeButton), !button.isHiddenOrHasHiddenAncestor,
-           let toolbarWindow = button.window, toolbarWindow !== window, toolbarWindow.isVisible,
-           toolbarWindow.frame.contains(screenPoint),
-           NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == toolbarWindow.windowNumber {
-            return true
+    private func pointerOverPlaybackBars(at screenPoint: CGPoint) -> Bool {
+        guard let window, window.isVisible, !window.isMiniaturized, window.frame.contains(screenPoint) else { return false }
+        let nativeHeight = window.frame.height - window.contentLayoutRect.maxY
+        if window.toolbar?.isVisible == true, !window.styleMask.contains(.fullScreen), nativeHeight > 0 {
+            windowedTitleBarHeight = nativeHeight
         }
+        // Keep both edge regions available while the toolbar and playback controls are hidden.
         let point = window.convertPoint(fromScreen: screenPoint)
-        func contains(_ view: NSView?) -> Bool {
-            guard let view, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return false }
-            return view.bounds.contains(view.convert(point, from: nil))
-        }
-        let overTitle = point.y >= window.contentLayoutRect.maxY
-        let overFooter = contains(playbackBarArea) && (!playlistVisible || !contains(playlistArea))
+        let overTitle = point.y >= window.frame.height - max(nativeHeight, windowedTitleBarHeight)
+        let overFooter = point.y < PlaybackControlLayout.barHeight
         guard overTitle || overFooter else { return false }
-        return NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber
+        let front = NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0)
+        if front == window.windowNumber { return true }
+        // In full screen AppKit can host the title bar in a separate window.
+        guard overTitle, let bar = window.standardWindowButton(.closeButton)?.window, bar !== window else { return false }
+        return bar.isVisible && bar.windowNumber == front
     }
     func show(_ text: String, seconds: Double = 4) {
         noticeEnds = ProcessInfo.processInfo.systemUptime + seconds
@@ -219,6 +220,8 @@ final class PlayerSession: ObservableObject {
 
     private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
+        // Window moves and occlusion can change what is under a stationary pointer.
+        updateControlsForPointer()
         if notice != nil && now >= noticeEnds { notice = nil }
         if pipActive { pip?.attachPanelOutputIfNeeded() }
         guard let current, let player = engine else { return }
@@ -272,12 +275,6 @@ final class PlayerSession: ObservableObject {
         if selection == current.id, !justLoaded,
            changes["timelineReady"] as? Bool == true || changes["fileEnded"] as? Bool == true {
             finishPendingSeeks()
-        }
-        if controlsVisible {
-            if pointerOverPlaybackBars() { lastPointerActivity = now }
-            else if !scrubbing, panel == nil, window?.attachedSheet == nil, now - lastPointerActivity >= Self.controlsTimeout {
-                controlsVisible = false
-            }
         }
     }
 
@@ -465,13 +462,9 @@ final class PlayerSession: ObservableObject {
         videoDisplaySize = nil
         sourceIsHDR = false
         smallPictureSize = nil
-        if clip == nil {
-            controlsVisible = true
-        } else if selection == nil {
-            controlsVisible = pointerOverPlaybackBars() || ProcessInfo.processInfo.systemUptime - lastPointerActivity < Self.controlsTimeout
-        }
         loaded = false; endState = .none; setPlayingUI(false); selection = clip?.id
         position = 0; lastSeek = 0; streams = []; subtitleDelay = 0; audioDelay = 0; panel = nil
+        updateControlsForPointer()
         if engine != nil { notice = nil }
         selectionDidChange?()
         guard let clip else { pip?.stop(); engine?.stop(); pip?.invalidate(); finishPendingSeeks(); return }
