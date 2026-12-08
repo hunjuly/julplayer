@@ -518,12 +518,11 @@ private struct StreamPanel: View {
     @ObservedObject var session: PlayerSession
     let kind: StreamKind
     private var delay: Double { kind == .audio ? session.audioDelay : session.subtitleDelay }
+    private var step: Double { kind == .audio ? 0.05 : 0.1 }
 
-    private func syncButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).frame(width: 16, height: 16)
-        }
-        .help(label).accessibilityLabel(label)
+    private func adjustDelay(by seconds: Double) {
+        guard session.panel == .stream(kind) else { return }
+        session.setDelay(kind, seconds: delay + seconds)
     }
 
     var body: some View {
@@ -552,16 +551,53 @@ private struct StreamPanel: View {
             HStack {
                 Text(kind == .audio ? "오디오 싱크" : "자막 싱크").font(.subheadline.weight(.semibold))
                 Spacer()
-                syncButton("arrow.counterclockwise", "싱크 초기화") { session.setDelay(kind, seconds: 0) }
+                Button { session.setDelay(kind, seconds: 0) } label: {
+                    Image(systemName: "arrow.counterclockwise").frame(width: 16, height: 16)
+                }
+                .help("싱크 초기화").accessibilityLabel("싱크 초기화")
             }
             HStack {
-                syncButton("minus", "0.1초 앞당기기") { session.setDelay(kind, seconds: delay - 0.1) }
+                SyncStepButton(seconds: -step, adjust: adjustDelay).fixedSize()
                 Spacer()
-                Text(String(format: "%+.1f초",delay)).monospacedDigit()
+                Text(String(format: kind == .audio ? "%+.2f초" : "%+.1f초", delay)).monospacedDigit()
                 Spacer()
-                syncButton("plus", "0.1초 늦추기") { session.setDelay(kind, seconds: delay + 0.1) }
+                SyncStepButton(seconds: step, adjust: adjustDelay).fixedSize()
             }
         }.buttonStyle(.bordered).padding(13).frame(width: 250).preferredColorScheme(.dark)
+    }
+}
+
+private struct SyncStepButton: NSViewRepresentable {
+    let seconds: Double
+    let adjust: (Double) -> Void
+
+    final class Coordinator: NSObject {
+        var onPress: (() -> Void)?
+        @objc func press() { onPress?() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: "", target: context.coordinator, action: #selector(Coordinator.press))
+        button.imagePosition = .imageOnly
+        button.setPeriodicDelay(0.35, interval: 0.08)
+        button.sendAction(on: [.leftMouseDown, .periodic])
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.onPress = { adjust(seconds) }
+        let symbol = seconds < 0 ? "minus" : "plus"
+        let label = "\(abs(seconds))초 \(seconds < 0 ? "앞당기기" : "늦추기")"
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.setAccessibilityLabel(label)
+        button.toolTip = "\(label) · 길게 눌러 반복"
+        button.isEnabled = context.environment.isEnabled
+    }
+
+    static func dismantleNSView(_ button: NSButton, coordinator: Coordinator) {
+        coordinator.onPress = nil
     }
 }
 

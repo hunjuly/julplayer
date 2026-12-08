@@ -107,6 +107,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     let session = PlayerSession()
     private var window: PlayerWindow!
     private let filename = NSTextField(labelWithString: "")
+    private lazy var filenameWidthLimit = filename.widthAnchor.constraint(lessThanOrEqualToConstant: 1)
     private var events: Any?
     private var playlistItem: NSToolbarItem?
     private var pendingURLs = [URL]()
@@ -133,12 +134,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         window.title = ""
         window.titleVisibility = .hidden
         filename.font = .systemFont(ofSize: 13, weight: .semibold)
+        filename.alignment = .center
         filename.lineBreakMode = .byTruncatingMiddle
         // Let AppKit shrink the filename before moving buttons into the overflow menu.
         let flexible = NSLayoutConstraint.Priority(rawValue: 1)
         filename.setContentCompressionResistancePriority(flexible, for: .horizontal)
-        filename.setContentHuggingPriority(flexible, for: .horizontal)
+        filename.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         filename.widthAnchor.constraint(greaterThanOrEqualToConstant: 1).isActive = true
+        updateFilenameWidth()
+        filenameWidthLimit.isActive = true
         window.toolbarStyle = .unifiedCompact
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -149,6 +153,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         window.backgroundColor = NSColor(white: 0.075, alpha: 1)
         let toolbar = NSToolbar(identifier: "playerToolbar")
         toolbar.displayMode = .iconOnly
+        toolbar.centeredItemIdentifiers = [.filename]
         toolbar.allowsUserCustomization = false
         toolbar.delegate = self
         window.toolbar = toolbar
@@ -239,7 +244,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         }
     }
     func windowDidResize(_ notification: Notification) {
-        if let window, !window.inLiveResize { rememberWindowSize() }
+        guard let window else { return }
+        updateFilenameWidth()
+        if !window.inLiveResize { rememberWindowSize() }
     }
     func windowWillEnterFullScreen(_ notification: Notification) {
         session.dismissPlaylist()
@@ -394,6 +401,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         window.title = session.current?.url.lastPathComponent ?? ""
         filename.stringValue = window.title
         filename.toolTip = window.title
+    }
+
+    private func updateFilenameWidth() {
+        // Reserve equal space for the window controls on the left and the two buttons on the right.
+        let sideInset: CGFloat = 92
+        filenameWidthLimit.constant = max(1, window.frame.width - 2 * sideInset)
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
