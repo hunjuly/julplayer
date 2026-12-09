@@ -103,7 +103,12 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var playlistVisible = false { didSet { windowStateChanged?() } }
     @Published var dropHint: String?
     @Published private(set) var controlsVisible = true { didSet { windowStateChanged?() } }
-    @Published var pipActive = false { didSet { windowStateChanged?() } }
+    @Published var pipActive = false {
+        didSet {
+            if pipActive { thumbnails.yieldToPlayback(closeFile: true) }
+            windowStateChanged?()
+        }
+    }
     @Published private(set) var notice: String?
     @Published private(set) var loaded = false
     @Published private(set) var deletionInProgress = false { didSet { windowStateChanged?() } }
@@ -121,6 +126,7 @@ final class PlayerSession: ObservableObject {
     var scrubbing = false { didSet { if oldValue && !scrubbing { updateControlsForPointer() } } }
     var adjustingVolume = false { didSet { if oldValue && !adjustingVolume { updateControlsForPointer() } } }
     let engine: VideoEngine?
+    let thumbnails = TimelineThumbnails()
     private(set) var pip: PictureInPicture?
     private var windowedTitleBarHeight: CGFloat = 40
     private var lastSeek: TimeInterval = 0
@@ -175,6 +181,7 @@ final class PlayerSession: ObservableObject {
         if !urls.isEmpty { openMedia(urls) }
     }
     func finish() {
+        thumbnails.open(nil)
         callMonitor.stop()
         callActive = false
         resumeAfterCall = nil
@@ -233,6 +240,7 @@ final class PlayerSession: ObservableObject {
             show("선택한 영상 밝기를 적용할 수 없어 원본 밝기로 재생합니다.")
         }
         if let error = changes["error"] as? String {
+            thumbnails.open(nil)
             resumeAfterCall = nil
             playRequested = false; endState = .none; loaded = false; videoDisplaySize = nil; setPlayingUI(false)
             sourceIsHDR = false
@@ -242,6 +250,7 @@ final class PlayerSession: ObservableObject {
         let justLoaded = changes["loaded"] as? Bool == true
         if justLoaded {
             loaded = true; endState = .none
+            if changes["canPreview"] as? Bool == true { thumbnails.open(current.url) }
             attachSidecars(for: current.url, ticket: fileTicket)
             pip?.invalidate()
         }
@@ -266,12 +275,18 @@ final class PlayerSession: ObservableObject {
         if let actual = changes["playing"] as? Bool { setPlayingUI(actual) }
         if changes["fileEnded"] as? Bool == true {
             loaded = false
+            thumbnails.yieldToPlayback(closeFile: true)
             if endState == .none { endState = .reached }
             pip?.invalidate()
         } else if endState == .none, !scrubbing, now - lastSeek > 0.25, changes["eof"] as? Bool == true {
             endState = .reached
         }
         advanceAfterEnd()
+        if loaded, selection == current.id {
+            let busy = changes["timelineReady"] as? Bool != true || videoDisplaySize == nil || scrubbing || deletionInProgress || pipActive
+            let underPressure = changes["buffering"] as? Bool == true || changes["frameDropped"] as? Bool == true
+            thumbnails.tick(duration: duration, busy: busy, underPressure: underPressure)
+        }
         if selection == current.id, !justLoaded,
            changes["timelineReady"] as? Bool == true || changes["fileEnded"] as? Bool == true {
             finishPendingSeeks()
@@ -340,6 +355,7 @@ final class PlayerSession: ObservableObject {
     @discardableResult
     func seek(to value: Double, completion: (() -> Void)? = nil) -> Double? {
         guard loaded, duration > 0, value.isFinite else { completion?(); return nil }
+        thumbnails.yieldToPlayback()
         if let completion { seekCompletions.append(completion) }
         let destination = min(duration, max(0, value))
         if destination == duration, playRequested, !scrubbing, let next = adjacent(1) {
@@ -453,6 +469,7 @@ final class PlayerSession: ObservableObject {
     }
 
     func select(_ clip: Clip?) {
+        thumbnails.open(nil)
         fileTicket += 1
         sidecarsReady = false
         explicitSubtitleID = nil
@@ -580,6 +597,7 @@ final class PlayerSession: ObservableObject {
         guard !deletionInProgress, let clip = current, let window,
               window.attachedSheet == nil else { return }
         deletionInProgress = true
+        thumbnails.yieldToPlayback(closeFile: true)
         let movie = clip.url
         let resumeIfKept = playRequested || resumeAfterCall == clip.id
         if resumeIfKept { setPlaying(false) }

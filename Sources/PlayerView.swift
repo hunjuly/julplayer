@@ -118,7 +118,8 @@ struct PlayerView: View {
                 if session.selection != nil {
                     ZStack(alignment: .bottom) {
                         if session.controlsVisible {
-                            Controls(session: session, layout: PlaybackControlLayout(width: proxy.size.width, sourceIsHDR: session.sourceIsHDR))
+                            Controls(session: session, layout: PlaybackControlLayout(width: proxy.size.width, sourceIsHDR: session.sourceIsHDR),
+                                     previewHeight: min(90, max(24, proxy.size.height - PlaybackControlLayout.barHeight - 56)))
                                 .transition(.identity)
                         }
                     }
@@ -212,6 +213,7 @@ private extension View {
 private struct Controls: View {
     @ObservedObject var session: PlayerSession
     let layout: PlaybackControlLayout
+    let previewHeight: CGFloat
 
     private var volumeSymbol: String {
         if session.volume == 0 { return "speaker.slash.fill" }
@@ -248,10 +250,11 @@ private struct Controls: View {
                 tint: .white.opacity(0.55), thumbTint: .white, name: "재생 위치", reading: elapsed,
                 trackOpacity: 0.85, trackHeight: 5, activeTrackHeight: 7,
                 thumbDiameter: 12, horizontalInset: 8, hitHeight: 32,
-                hoverLabel: { timecode($0 * session.duration) },
+                thumbnails: session.thumbnails, duration: session.duration, previewHeight: previewHeight,
                 change: { session.seek(to: $0 * session.duration) },
                 tracking: { session.scrubbing = $0 }
             )
+            .id(session.selection)
             .disabled(session.duration == 0)
             timeLabel(total, matching: elapsed, alignment: .leading)
                 .accessibilityElement(children: .combine)
@@ -427,7 +430,9 @@ private struct PlayerSlider: View {
     // Keep horizontal seek positions independent of the drawn thumb size.
     var horizontalInset: CGFloat = 5
     var hitHeight: CGFloat = 21
-    var hoverLabel: ((Double) -> String)?
+    var thumbnails: TimelineThumbnails?
+    var duration = 0.0
+    var previewHeight: CGFloat = 90
     let change: (Double) -> Void
     var tracking: (Bool) -> Void = { _ in }
     @ViewState private var hover: Double?
@@ -452,12 +457,11 @@ private struct PlayerSlider: View {
                     .position(x: horizontalInset + span * fraction / 2, y: y)
                 Circle().fill(thumbTint ?? tint).frame(width: diameter, height: diameter)
                     .position(x: x, y: y)
-                if let hover, let hoverLabel {
-                    Text(hoverLabel(hover)).font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 4))
-                        .fixedSize().position(x: max(20, min(proxy.size.width - 20, horizontalInset + hover * span)), y: -10)
+                if let hover, let thumbnails, duration > 0 {
+                    SeekPreview(thumbnails: thumbnails, time: hover * duration, x: horizontalInset + hover * span,
+                                availableWidth: proxy.size.width, maxImageHeight: previewHeight)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -467,6 +471,7 @@ private struct PlayerSlider: View {
                 case .active(let point): hover = min(1, max(0, (point.x - horizontalInset) / span))
                 case .ended: hover = nil
                 }
+                thumbnails?.hover(at: hover.map { $0 * duration })
             }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { event in
@@ -476,11 +481,43 @@ private struct PlayerSlider: View {
                 .onEnded { _ in dragging = false; tracking(false) })
         }
         .frame(height: hitHeight)
-        .onDisappear { if dragging { tracking(false) } }
+        .onDisappear {
+            thumbnails?.hover(at: nil)
+            if dragging { tracking(false) }
+        }
         .accessibilityRepresentation {
             Slider(value: Binding(get: { value }, set: change), in: 0...1) { Text(name) }
                 .accessibilityValue(reading)
         }
+    }
+}
+
+private struct SeekPreview: View {
+    @ObservedObject var thumbnails: TimelineThumbnails
+    let time: Double
+    let x: CGFloat
+    let availableWidth: CGFloat
+    let maxImageHeight: CGFloat
+
+    var body: some View {
+        let image = thumbnails.hoverImage
+        let label = timecode(time)
+        let scale = image.map { min(min(160, availableWidth) / CGFloat($0.width), maxImageHeight / CGFloat($0.height)) } ?? 0
+        let imageWidth = CGFloat(image?.width ?? 0) * scale
+        let imageHeight = CGFloat(image?.height ?? 0) * scale
+        let width = min(availableWidth, max(imageWidth, CGFloat(label.count) * 7 + 12))
+        let center = min(availableWidth - width / 2, max(width / 2, x))
+        VStack(spacing: 0) {
+            if let image {
+                Image(decorative: image, scale: 1).resizable().frame(width: imageWidth, height: imageHeight)
+            }
+            Text(label).font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white).fixedSize().frame(height: 18)
+        }
+        .frame(width: width)
+        .background(Color(white: 0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .position(x: center, y: -2 - (imageHeight + 18) / 2)
     }
 }
 

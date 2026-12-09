@@ -79,6 +79,8 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
     int64_t _entry;
     uint64_t _seekSerial, _pendingSeekReply;
     BOOL _loaded;
+    BOOL _buffering;
+    int64_t _droppedFrames, _decoderDrops;
     NSString *_requestedPath;
 }
 
@@ -128,6 +130,9 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
     mpv_observe_property(_mpv, 2, "sid", MPV_FORMAT_NONE);
     mpv_observe_property(_mpv, 3, "aid", MPV_FORMAT_NONE);
     mpv_observe_property(_mpv, 4, "video-out-params/gamma", MPV_FORMAT_NONE);
+    mpv_observe_property(_mpv, 5, "paused-for-cache", MPV_FORMAT_FLAG);
+    mpv_observe_property(_mpv, 6, "frame-drop-count", MPV_FORMAT_INT64);
+    mpv_observe_property(_mpv, 7, "decoder-frame-drop-count", MPV_FORMAT_INT64);
     return self;
 }
 
@@ -319,6 +324,8 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
 - (BOOL)load:(NSString *)path paused:(BOOL)paused {
     if (!_mpv) return NO;
     _loaded = NO;
+    _buffering = NO;
+    _droppedFrames = _decoderDrops = 0;
     _pendingSeekReply = 0;
     CMTimebaseSetRate(_clock,0);
     CMTimebaseSetTime(_clock,kCMTimeZero);
@@ -351,7 +358,12 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
                 NSString *actual = path ? [NSFileManager.defaultManager stringWithFileSystemRepresentation:path length:strlen(path)] : nil;
                 BOOL matches = actual && [_requestedPath.precomposedStringWithCanonicalMapping isEqualToString:actual.precomposedStringWithCanonicalMapping];
                 if (path) mpv_free(path);
-                if (matches) { _loaded = YES; out[@"loaded"] = @YES; dirty = YES; _needsOutput = YES; }
+                if (matches) {
+                    _loaded = YES; out[@"loaded"] = @YES; dirty = YES; _needsOutput = YES;
+                    int seekable = 0, partial = 0;
+                    out[@"canPreview"] = @(mpv_get_property(_mpv, "seekable", MPV_FORMAT_FLAG, &seekable) >= 0 && seekable &&
+                        mpv_get_property(_mpv, "partially-seekable", MPV_FORMAT_FLAG, &partial) >= 0 && !partial);
+                }
                 break;
             }
             case MPV_EVENT_END_FILE: {
@@ -377,10 +389,19 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
                 // FILE_LOADED can still report the previous file's video-out-params.
                 if (_loaded) _awaitingFirstFrame = NO;
                 break;
-            case MPV_EVENT_PROPERTY_CHANGE:
-                if (event->reply_userdata == 4) _needsOutput = YES;
+            case MPV_EVENT_PROPERTY_CHANGE: {
+                mpv_event_property *property = event->data;
+                if (event->reply_userdata == 5) {
+                    _buffering = property->format == MPV_FORMAT_FLAG && *(int *)property->data;
+                } else if (event->reply_userdata == 6 || event->reply_userdata == 7) {
+                    int64_t *previous = event->reply_userdata == 6 ? &_droppedFrames : &_decoderDrops;
+                    int64_t count = property->format == MPV_FORMAT_INT64 ? *(int64_t *)property->data : 0;
+                    if (count > *previous) out[@"frameDropped"] = @YES;
+                    *previous = count;
+                } else if (event->reply_userdata == 4) _needsOutput = YES;
                 else dirty = YES;
                 break;
+            }
             default: break;
         }
     }
@@ -419,6 +440,7 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
     BOOL hasTime = mpv_get_property(_mpv,"time-pos",MPV_FORMAT_DOUBLE,&time) >= 0;
     mpv_get_property(_mpv,"seeking",MPV_FORMAT_FLAG,&seeking);
     BOOL timelineReady = hasTime && !_pendingSeekReply && !seeking && !_awaitingFirstFrame;
+    if (_buffering) out[@"buffering"] = @YES;
     if (timelineReady) out[@"position"] = @(time);
     if (mpv_get_property(_mpv,"duration",MPV_FORMAT_DOUBLE,&duration) >= 0) out[@"duration"] = @(duration);
     mpv_get_property(_mpv,"pause",MPV_FORMAT_FLAG,&paused);

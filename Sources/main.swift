@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 private extension NSToolbarItem.Identifier {
@@ -107,6 +108,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     let session = PlayerSession()
     private var window: PlayerWindow!
     private let filename = NSTextField(labelWithString: "")
+    private var titleUpdates: AnyCancellable?
     private lazy var filenameWidthLimit = filename.widthAnchor.constraint(lessThanOrEqualToConstant: 1)
     private var events: Any?
     private var playlistItem: NSToolbarItem?
@@ -179,7 +181,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             if let request = self.requestedSize, request.preset != .minimum, request.selection != self.session.selection {
                 self.requestedSize = nil
             }
-            self.updateTitle()
             self.updateWindowState()
         }
         session.videoSizeDidChange = { [weak self] in
@@ -188,10 +189,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             self?.updateWindowState()
         }
         session.windowStateChanged = { [weak self] in self?.updateWindowState() }
+        titleUpdates = session.$clips.combineLatest(session.$selection)
+            .map { clips, selection in
+                guard let index = clips.firstIndex(where: { $0.id == selection }) else { return "" }
+                return "\(index + 1)/\(clips.count) · \(clips[index].url.lastPathComponent)"
+            }
+            .removeDuplicates()
+            .sink { [weak self] title in
+                self?.window.title = title
+                self?.filename.stringValue = title
+                self?.filename.toolTip = title
+            }
         ready = true
         session.start(opening: pendingURLs)
         pendingURLs.removeAll()
-        updateTitle()
         updateWindowState()
         installEventMonitor()
         window.makeKeyAndOrderFront(nil)
@@ -395,12 +406,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         guard hidden || cursorHiddenForPlayback else { return }
         cursorHiddenForPlayback = hidden
         NSCursor.setHiddenUntilMouseMoves(hidden)
-    }
-
-    private func updateTitle() {
-        window.title = session.current?.url.lastPathComponent ?? ""
-        filename.stringValue = window.title
-        filename.toolTip = window.title
     }
 
     private func updateFilenameWidth() {
