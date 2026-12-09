@@ -75,10 +75,10 @@ static bool frame_time(mpv_handle *player, double *seconds) {
             mpv_get_property(player, "time-pos", MPV_FORMAT_DOUBLE, seconds) >= 0) && isfinite(*seconds);
 }
 
-static bool seek_to(mpv_handle *player, double seconds, bool exact) {
+static bool seek_to(mpv_handle *player, double seconds) {
     char target[48];
     snprintf(target, sizeof(target), "%.6f", seconds);
-    const char *seek[] = {"seek", target, exact ? "absolute+exact" : "absolute+keyframes", NULL};
+    const char *seek[] = {"seek", target, "absolute+exact", NULL};
     return mpv_command(player, seek) >= 0 && wait_for_frame(player);
 }
 
@@ -103,17 +103,12 @@ int main(int argc, char **argv) {
     char line[96];
     while (ready && fgets(line, sizeof(line), stdin)) {
         double seconds;
-        int exact;
-        if (sscanf(line, "%lf %d", &seconds, &exact) != 2 || !isfinite(seconds) || seconds < 0) break;
-        // Opening the paused decoder already produced the 0% frame.
-        if ((!first || seconds > 0) && !seek_to(player, seconds, exact)) break;
+        if (sscanf(line, "%lf", &seconds) != 1 || !isfinite(seconds) || seconds < 0) break;
+        // Opening the paused decoder already produced the first frame.
+        if ((!first || seconds > 0) && !seek_to(player, seconds)) break;
         first = false;
         double actual;
         if (!frame_time(player, &actual)) break;
-        // An old file can have a single keyframe for an entire scene or even the entire movie.
-        if (!exact && fabs(actual - seconds) > 2) {
-            if (!seek_to(player, seconds, true) || !frame_time(player, &actual)) break;
-        }
         if (fabs(actual - seconds) > 3 || !send_frame(player, actual, remote)) break;
     }
     mpv_terminate_destroy(player);

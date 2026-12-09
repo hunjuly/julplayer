@@ -5,11 +5,12 @@ import AppKit
 
 @main @MainActor
 enum TimelineThumbnailTests {
-    // A seekable, uncompressed YUV movie with three easily distinguishable scenes.
+    // Each minute starts with a distinctive frame. Off-minute seeks return a black frame.
     static func movie(_ file: URL, scenes: [(UInt8, UInt8, UInt8)]) throws {
-        var data = Data("YUV4MPEG2 W64 H36 F4:1 Ip A1:1 C420jpeg\n".utf8)
-        for (y, u, v) in scenes {
-            for _ in 0..<20 {
+        var data = Data("YUV4MPEG2 W64 H36 F1:1 Ip A1:1 C420jpeg\n".utf8)
+        for scene in scenes {
+            for second in 0..<60 {
+                let (y, u, v): (UInt8, UInt8, UInt8) = second == 0 ? scene : (16, 128, 128)
                 data.append(contentsOf: "FRAME\n".utf8)
                 data.append(Data(repeating: y, count: 64 * 36))
                 data.append(Data(repeating: u, count: 32 * 18))
@@ -23,7 +24,8 @@ enum TimelineThumbnailTests {
         guard let image, let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return nil }
         let index = (image.height / 2) * image.bytesPerRow + (image.width / 2) * 4
         let rgb = [bytes[index + 2], bytes[index + 1], bytes[index]]
-        return rgb.indices.max(by: { rgb[$0] < rgb[$1] })
+        guard let channel = rgb.indices.max(by: { rgb[$0] < rgb[$1] }), rgb[channel] > 160 else { return nil }
+        return channel
     }
 
     static func checkUnseekableStream(_ executable: URL, source: URL) throws {
@@ -44,12 +46,6 @@ enum TimelineThumbnailTests {
     }
 
     static func main() throws {
-        let schedule = TimelineThumbnails.fractions
-        precondition(schedule.count == 40 && Set(schedule).count == 40)
-        precondition(Array(schedule.prefix(10)) == (0..<10).map { Double($0) / 10 })
-        precondition(Array(schedule[10..<20]) == (0..<10).map { Double(2 * $0 + 1) / 20 })
-        precondition(Array(schedule.suffix(20)) == (0..<20).map { Double(2 * $0 + 1) / 40 })
-
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -64,35 +60,36 @@ enum TimelineThumbnailTests {
         defer { thumbnails.open(nil) }
 
         func pump(busy: Bool = false) {
-            thumbnails.tick(duration: 15, busy: busy)
+            thumbnails.tick(duration: 180, busy: busy)
             RunLoop.main.run(until: Date().addingTimeInterval(0.025))
         }
+        func cached(_ time: Double) -> CGImage? { thumbnails.image(at: time, duration: 180) }
         func expectColor(_ expected: Int, at time: Double) {
-            thumbnails.hover(at: time)
             let end = Date().addingTimeInterval(6)
-            while color(thumbnails.hoverImage) != expected, Date() < end { pump() }
-            precondition(color(thumbnails.hoverImage) == expected, "Wrong frame at \(time)")
-            precondition(thumbnails.hoverImage!.width <= 320 && thumbnails.hoverImage!.height <= 180)
+            while color(cached(time)) != expected, Date() < end { pump() }
+            precondition(color(cached(time)) == expected, "Wrong frame at \(time)")
+            precondition(cached(time)!.width <= 320 && cached(time)!.height <= 180)
         }
 
         thumbnails.open(first)
-        expectColor(0, at: 1)
-        expectColor(1, at: 6)
-        expectColor(2, at: 12)
-        thumbnails.hover(at: nil)
-        precondition(thumbnails.hoverImage == nil)
-        thumbnails.hover(at: 8)
+        expectColor(0, at: 47)
+        let opening = cached(0)
+        precondition(cached(59.9) === opening)
+        precondition(cached(60) == nil, "A missing minute displayed the previous minute's image")
+        expectColor(1, at: 97)
+        precondition(cached(120) == nil)
+        expectColor(2, at: 179.9)
+        precondition(cached(180) === cached(120))
+        precondition(cached(0) === opening)
         thumbnails.open(second)
-        precondition(thumbnails.hoverImage == nil)
-        thumbnails.hover(at: 1)
+        precondition(cached(1) == nil)
         let hold = Date().addingTimeInterval(1.4)
         while Date() < hold { pump(busy: true) }
-        precondition(thumbnails.hoverImage == nil)
+        precondition(cached(1) == nil)
         expectColor(2, at: 1)
         thumbnails.open(nil)
-        thumbnails.hover(at: 1)
         pump()
-        precondition(thumbnails.hoverImage == nil)
-        print("Progressive sampling, hover frames, unseekable input, playback priority and file switching passed.")
+        precondition(cached(1) == nil)
+        print("Minute samples, cached hover frames, unseekable input, playback priority and file switching passed.")
     }
 }

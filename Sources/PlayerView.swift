@@ -458,7 +458,7 @@ private struct PlayerSlider: View {
                 Circle().fill(thumbTint ?? tint).frame(width: diameter, height: diameter)
                     .position(x: x, y: y)
                 if let hover, let thumbnails, duration > 0 {
-                    SeekPreview(thumbnails: thumbnails, time: hover * duration, x: horizontalInset + hover * span,
+                    SeekPreview(thumbnails: thumbnails, time: hover * duration, duration: duration, x: horizontalInset + hover * span,
                                 availableWidth: proxy.size.width, maxImageHeight: previewHeight)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -471,7 +471,6 @@ private struct PlayerSlider: View {
                 case .active(let point): hover = min(1, max(0, (point.x - horizontalInset) / span))
                 case .ended: hover = nil
                 }
-                thumbnails?.hover(at: hover.map { $0 * duration })
             }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { event in
@@ -481,10 +480,7 @@ private struct PlayerSlider: View {
                 .onEnded { _ in dragging = false; tracking(false) })
         }
         .frame(height: hitHeight)
-        .onDisappear {
-            thumbnails?.hover(at: nil)
-            if dragging { tracking(false) }
-        }
+        .onDisappear { if dragging { tracking(false) } }
         .accessibilityRepresentation {
             Slider(value: Binding(get: { value }, set: change), in: 0...1) { Text(name) }
                 .accessibilityValue(reading)
@@ -495,12 +491,13 @@ private struct PlayerSlider: View {
 private struct SeekPreview: View {
     @ObservedObject var thumbnails: TimelineThumbnails
     let time: Double
+    let duration: Double
     let x: CGFloat
     let availableWidth: CGFloat
     let maxImageHeight: CGFloat
 
     var body: some View {
-        let image = thumbnails.hoverImage
+        let image = thumbnails.image(at: time, duration: duration)
         let label = timecode(time)
         let scale = image.map { min(min(160, availableWidth) / CGFloat($0.width), maxImageHeight / CGFloat($0.height)) } ?? 0
         let imageWidth = CGFloat(image?.width ?? 0) * scale

@@ -32,11 +32,11 @@ private final class ThumbnailDecoder {
 
     deinit { stop() }
 
-    func request(_ time: Double, exact: Bool, completion: @escaping @MainActor (TimelineFrame?) -> Void) {
+    func request(_ time: Double, completion: @escaping @MainActor (TimelineFrame?) -> Void) {
         queue.async { [self] in
             let frame: TimelineFrame? = autoreleasepool {
                 do {
-                    try input.fileHandleForWriting.write(contentsOf: Data("\(time) \(exact ? 1 : 0)\n".utf8))
+                    try input.fileHandleForWriting.write(contentsOf: Data("\(time)\n".utf8))
                     guard let header = try readBytes(20) else { return nil }
                     let (seconds, width, height, remote) = header.withUnsafeBytes { bytes in
                         (bytes.loadUnaligned(as: Double.self),
@@ -72,27 +72,15 @@ private final class ThumbnailDecoder {
 
 @MainActor
 final class TimelineThumbnails: ObservableObject {
-    // Sample the whole timeline before filling each gap. Never build an unbounded contact sheet.
-    static let fractions = (0..<10).map { Double($0) / 10 }
-        + stride(from: 1, to: 20, by: 2).map { Double($0) / 20 }
-        + stride(from: 1, to: 40, by: 2).map { Double($0) / 40 }
+    private static let interval: TimeInterval = 60
 
-    @Published private(set) var hoverImage: CGImage?
+    @Published private var frames = [CGImage]()
     private let executable: URL
     private var file: URL?
     private var decoder: ThumbnailDecoder?
-    private var grid = [TimelineFrame]()
-    private var recent = [TimelineFrame]()
-    private var remote = false
     private var deadline: TimeInterval?
-    private var readyAfter = 0.0
+    private var nextRead = 0.0
     private var recoveryDelay = 1.2
-    private var nextSample = 0.0
-    private var nextHoverRead = 0.0
-    private var hoverTime: Double?
-    private var enteredAt = 0.0
-    private var movedAt = 0.0
-    private var lastHoverRequest: Double?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     init(executable: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/JulPlayerThumbnail")) {
@@ -102,93 +90,52 @@ final class TimelineThumbnails: ObservableObject {
     func open(_ url: URL?) {
         stopDecoder()
         file = url
-        grid.removeAll()
-        recent.removeAll()
-        remote = false
+        frames.removeAll()
         recoveryDelay = 1.2
-        hover(at: nil)
-        readyAfter = now + 0.8
-        nextSample = readyAfter
-        nextHoverRead = readyAfter
+        nextRead = now + 0.8
     }
 
-    func hover(at seconds: Double?) {
-        guard hoverTime != seconds else { return }
-        if hoverTime == nil { enteredAt = now }
-        hoverTime = seconds
-        movedAt = now
-        lastHoverRequest = nil
-        updateImage()
+    func image(at seconds: Double, duration: Double) -> CGImage? {
+        // The right edge of the slider belongs to the final minute of the video.
+        let time = min(seconds, duration.nextDown)
+        guard let index = Int(exactly: (time / Self.interval).rounded(.down)), frames.indices.contains(index) else { return nil }
+        return frames[index]
     }
 
     func yieldToPlayback(closeFile: Bool = false) {
         if deadline != nil || closeFile { stopDecoder() }
-        readyAfter = now + recoveryDelay
+        nextRead = max(nextRead, now + recoveryDelay)
     }
 
     func tick(duration: Double, busy: Bool, underPressure: Bool = false) {
         guard let file, duration.isFinite, duration > 0 else { return }
         let clock = now
         if let deadline, clock >= deadline { open(nil); return }
-        updateImage()
+        let time = Double(frames.count) * Self.interval
+        guard time < duration else {
+            if decoder != nil { stopDecoder() }
+            return
+        }
         if busy || underPressure {
             if underPressure, deadline != nil { recoveryDelay = min(30, recoveryDelay * 2) }
             yieldToPlayback()
             return
         }
-        guard deadline == nil, clock >= readyAfter else { return }
-
-        if grid.isEmpty {
-            request(0, for: file, exact: false)
-            return
-        }
-        let scale = min(0.25, duration / 100)
-        if let hoverTime, clock - movedAt >= 0.15 {
-            let end = max(0, duration - min(0.25, duration / 2))
-            let target = min(end, max(0, (hoverTime / scale).rounded() * scale))
-            if lastHoverRequest != target && !((grid + recent).contains { abs($0.time - target) <= scale }) {
-                if clock >= nextHoverRead { request(target, for: file, exact: true) }
-                return
-            }
-        }
-        let limit = remote || duration < 20 ? 10 : duration < 40 ? 20 : Self.fractions.count
-        guard grid.count < limit else {
-            if hoverTime == nil, decoder != nil, clock > nextSample + 10 { stopDecoder() }
-            return
-        }
-        guard clock >= nextSample else { return }
-        request(duration * Self.fractions[grid.count], for: file, exact: false)
+        guard deadline == nil, clock >= nextRead else { return }
+        request(time, for: file)
     }
 
-    private func updateImage() {
-        var image: CGImage?
-        if let hoverTime, now - enteredAt >= 0.15 {
-            let nearest = (grid + recent).min { abs($0.time - hoverTime) < abs($1.time - hoverTime) }
-            if let nearest, abs(nearest.time - hoverTime) <= 3 { image = nearest.image }
-        }
-        if hoverImage !== image { hoverImage = image }
-    }
-
-    private func request(_ time: Double, for file: URL, exact: Bool) {
+    private func request(_ time: Double, for file: URL) {
         if decoder == nil { decoder = try? ThumbnailDecoder(url: file, executable: executable) }
         guard let decoder else { open(nil); return }
         deadline = now + 4
-        if exact { lastHoverRequest = time }
-        decoder.request(time, exact: exact) { [weak self, weak decoder] frame in
+        decoder.request(time) { [weak self, weak decoder] frame in
             guard let self, let decoder, self.decoder === decoder, let deadline = self.deadline else { return }
             guard self.now < deadline, let frame, abs(frame.time - time) <= 3 else { self.open(nil); return }
             self.deadline = nil
             self.recoveryDelay = 1.2
-            self.remote = frame.remote
-            if exact {
-                if self.recent.count == 24 { self.recent.removeFirst() }
-                self.recent.append(frame)
-                self.nextHoverRead = self.now + (self.remote ? 0.5 : 0.15)
-            } else {
-                self.grid.append(frame)
-            }
-            self.nextSample = self.now + (self.remote ? 2 : 1)
-            self.updateImage()
+            self.frames.append(frame.image)
+            self.nextRead = self.now + (frame.remote ? 2 : 1)
         }
     }
 
@@ -196,6 +143,5 @@ final class TimelineThumbnails: ObservableObject {
         decoder?.stop()
         decoder = nil
         deadline = nil
-        lastHoverRequest = nil
     }
 }
