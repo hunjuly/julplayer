@@ -16,6 +16,7 @@ enum StreamKind: String, Identifiable, CaseIterable {
     var id: Self { self }
     var trackProperty: String { self == .audio ? "aid" : "sid" }
     var ordinalKey: String { "streamOrdinal." + rawValue }
+    var languageKey: String { "streamLanguage." + rawValue }
     var disabledKey: String { "streamDisabled." + rawValue }
 }
 
@@ -50,14 +51,17 @@ struct MediaStream: Identifiable, Equatable {
     let title: String
     var selected: Bool
     let externalURL: URL?
-    init?(_ entry: [String: Any]) {
+    let language: Locale.Language?
+    init?(_ entry: [String: Any], movie: URL?) {
         guard let key = entry["type"] as? String, let kind = StreamKind(rawValue: key), let id = entry["id"] as? Int else { return nil }
         self.kind = kind; self.id = id
         selected = entry["selected"] as? Bool == true
         let locale = Locale(identifier: "ko")
-        let language = (entry["lang"] as? String).flatMap { locale.localizedString(forLanguageCode: $0) ?? $0 }
         externalURL = (entry["external-filename"] as? String).map { URL(fileURLWithPath: $0).standardizedFileURL }
-        var parts = [entry["title"] as? String, language].compactMap { $0 }.filter { !$0.isEmpty }
+        let tag = entry["lang"] as? String
+        language = tag.flatMap(LocalMedia.language) ?? externalURL.flatMap { LocalMedia.subtitleLanguage(of: $0, for: movie) }
+        let languageName = (language?.minimalIdentifier ?? tag).flatMap { locale.localizedString(forIdentifier: $0) ?? $0 }
+        var parts = [entry["title"] as? String, languageName].compactMap { $0 }.filter { !$0.isEmpty }
         if parts.count == 2 && parts[0] == parts[1] { parts.removeLast() }
         if parts.isEmpty { parts = [externalURL?.lastPathComponent ?? "트랙 \(id)"] }
         if kind == .subtitle, let externalURL {
@@ -144,7 +148,7 @@ final class PlayerSession: ObservableObject {
     private var endState = EndState.none
     private var manualSubs: [URL: [URL]] = [:]
     private var pendingSubtitles = [(url: URL, select: Bool)]()
-    private var explicitSubtitleID: Int?
+    private var explicitTrackIDs: [StreamKind: Int] = [:]
     private var fileTicket = 0
     private static let volumeKey = "playbackVolume"
     private static let beforeMuteKey = "volumeBeforeMute"
@@ -263,7 +267,7 @@ final class PlayerSession: ObservableObject {
             }
         }
         if let rows = changes["tracks"] as? [[String: Any]] {
-            applyStreamChoices(to: rows.compactMap(MediaStream.init))
+            applyStreamChoices(to: rows)
         }
         if justLoaded { engine?.setPaused(!playRequested) }
         if let seconds = changes["duration"] as? Double, seconds.isFinite, seconds > 0,
@@ -407,13 +411,30 @@ final class PlayerSession: ObservableObject {
 
     private func preferredTrack(in options: [MediaStream], ordinal: Int) -> MediaStream {
         let remembered = options[ordinal - 1]
-        guard remembered.kind == .subtitle else { return remembered }
-        if let explicitSubtitleID, let chosen = options.first(where: { $0.id == explicitSubtitleID }) { return chosen }
-        if remembered.externalURL != nil { return remembered }
-        return options.first { $0.externalURL != nil } ?? remembered
+        let kind = remembered.kind
+        if let id = explicitTrackIDs[kind], let chosen = options.first(where: { $0.id == id }) { return chosen }
+        var candidates = options
+        if let saved = defaults.string(forKey: kind.languageKey), let code = Locale.Language(identifier: saved).languageCode {
+            let matches = options.filter { $0.language?.languageCode == code }
+            if !matches.isEmpty {
+                let exact = matches.filter { $0.language?.minimalIdentifier == saved }
+                candidates = exact.isEmpty ? matches : exact
+            }
+        }
+        let byOrdinal = candidates.first { $0.id == remembered.id } ?? candidates[0]
+        if kind == .subtitle, byOrdinal.externalURL == nil {
+            return candidates.first { $0.externalURL != nil } ?? byOrdinal
+        }
+        return byOrdinal
     }
 
-    private func applyStreamChoices(to tracks: [MediaStream]) {
+    private func mediaStreams(from rows: [[String: Any]]) -> [MediaStream] {
+        let movie = current?.url
+        return rows.compactMap { MediaStream($0, movie: movie) }
+    }
+
+    private func applyStreamChoices(to rows: [[String: Any]]) {
+        let tracks = mediaStreams(from: rows)
         var values = tracks
         for kind in StreamKind.allCases {
             let options = tracks.filter { $0.kind == kind }
@@ -443,10 +464,11 @@ final class PlayerSession: ObservableObject {
         guard engine?.selectTrack(id, property: kind.trackProperty) == true else { show("스트림을 전환할 수 없습니다."); return false }
         if let index, rememberTrack {
             defaults.set(index + 1, forKey: kind.ordinalKey)
-            if kind == .subtitle { explicitSubtitleID = id }
+            if let language = choices[index].language { defaults.set(language.minimalIdentifier, forKey: kind.languageKey) }
+            explicitTrackIDs[kind] = id
         }
         defaults.set(id < 0, forKey: kind.disabledKey)
-        if let rows = engine?.trackList() { applyStreamChoices(to: rows.compactMap(MediaStream.init)) }
+        if let rows = engine?.trackList() { applyStreamChoices(to: rows) }
         return true
     }
     func toggleCaptions() {
@@ -472,7 +494,7 @@ final class PlayerSession: ObservableObject {
         thumbnails.open(nil)
         fileTicket += 1
         sidecarsReady = false
-        explicitSubtitleID = nil
+        explicitTrackIDs.removeAll()
         pendingSubtitles.removeAll()
         resumeAfterCall = nil
         playRequested = clip != nil && (!callActive || playRequested)
@@ -558,7 +580,7 @@ final class PlayerSession: ObservableObject {
                     show("자막 파일을 열 수 없습니다. " + file.lastPathComponent)
                     continue
                 }
-                choices = rows.compactMap(MediaStream.init).filter { $0.kind == .subtitle }
+                choices = mediaStreams(from: rows).filter { $0.kind == .subtitle }
             }
             guard let track = choices.first(where: matchesFile) else {
                 show("자막 트랙을 찾을 수 없습니다. " + file.lastPathComponent)
@@ -567,7 +589,7 @@ final class PlayerSession: ObservableObject {
             if select {
                 guard selectStream(.subtitle, id: track.id, in: choices) else { continue }
             } else if let rows = engine.trackList() {
-                applyStreamChoices(to: rows.compactMap(MediaStream.init))
+                applyStreamChoices(to: rows)
             }
             if !manualSubs[movie, default: []].contains(where: { $0.path == file.path }) {
                 manualSubs[movie, default: []].append(file)
@@ -586,7 +608,7 @@ final class PlayerSession: ObservableObject {
                 _ = engine.addSubtitle(url.path)
             }
             sidecarsReady = true
-            if let rows = engine.trackList() { applyStreamChoices(to: rows.compactMap(MediaStream.init)) }
+            if let rows = engine.trackList() { applyStreamChoices(to: rows) }
             let requested = pendingSubtitles
             pendingSubtitles.removeAll()
             for request in requested { addSubtitles([request.url], select: request.select) }

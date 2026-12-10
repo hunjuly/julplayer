@@ -45,6 +45,34 @@ enum LocalMedia {
     private static func stem(_ url: URL) -> String {
         url.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()
     }
+
+    static func language(from tag: String) -> Locale.Language? {
+        let value = tag.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-")
+        let language = Locale.Language(identifier: Locale.canonicalLanguageIdentifier(from: value))
+        guard let code = language.languageCode, code.isISOLanguage,
+              !["und", "mul", "mis", "zxx"].contains(code.identifier) else { return nil }
+        return language
+    }
+
+    private static let subtitleLanguageAliases = [
+        "kr": "ko", "korean": "ko", "한국어": "ko", "한글": "ko", "한글자막": "ko",
+        "jp": "ja", "japanese": "ja", "일본어": "ja", "english": "en", "영어": "en",
+        "chs": "zh-Hans", "cht": "zh-Hant", "중국어": "zh"
+    ]
+
+    static func subtitleLanguage(of file: URL, for movie: URL?) -> Locale.Language? {
+        let name = stem(file)
+        let suffix: Substring
+        if let base = movie.map(stem), matches(file, base) { suffix = name.dropFirst(base.count) }
+        else { suffix = name.drop(while: { $0 != "." }) }
+        for part in suffix.split(whereSeparator: { " .[]()".contains($0) }) {
+            let tag = part.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+            if subtitleExtensions.contains(tag) || ["sdh", "cc", "dub"].contains(tag) { continue }
+            if let result = language(from: subtitleLanguageAliases[tag] ?? tag) { return result }
+        }
+        return nil
+    }
+
     private static let tags: Set<String> = Set(Locale.LanguageCode.isoLanguageCodes.map { $0.identifier.lowercased() }).union([
         "ko","kor","kr","korean","한국어","한글","한글자막","en","eng","english","영어","ja","jpn","jp","일본어","zh","chi","zho","chs","cht","중국어",
         "deu","ger","fra","fre","spa","rus","ita","por","pol","ara","tur","tha","vie","ind","nld","dut","swe","fin","nor","dan","hin","heb","ukr",
