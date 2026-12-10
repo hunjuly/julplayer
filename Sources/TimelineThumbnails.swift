@@ -74,7 +74,7 @@ private final class ThumbnailDecoder {
 final class TimelineThumbnails: ObservableObject {
     private static let interval: TimeInterval = 60
 
-    @Published private var frames = [CGImage]()
+    @Published private var frames = [TimelineFrame]()
     private let executable: URL
     private var file: URL?
     private var decoder: ThumbnailDecoder?
@@ -99,7 +99,7 @@ final class TimelineThumbnails: ObservableObject {
         // The right edge of the slider belongs to the final minute of the video.
         let time = min(seconds, duration.nextDown)
         guard let index = Int(exactly: (time / Self.interval).rounded(.down)), frames.indices.contains(index) else { return nil }
-        return frames[index]
+        return frames[index].image
     }
 
     func yieldToPlayback(closeFile: Bool = false) {
@@ -110,7 +110,7 @@ final class TimelineThumbnails: ObservableObject {
     func tick(duration: Double, busy: Bool, underPressure: Bool = false) {
         guard let file, duration.isFinite, duration > 0 else { return }
         let clock = now
-        if let deadline, clock >= deadline { open(nil); return }
+        if let deadline, clock >= deadline { stopSampling(); return }
         let time = Double(frames.count) * Self.interval
         guard time < duration else {
             if decoder != nil { stopDecoder() }
@@ -127,14 +127,15 @@ final class TimelineThumbnails: ObservableObject {
 
     private func request(_ time: Double, for file: URL) {
         if decoder == nil { decoder = try? ThumbnailDecoder(url: file, executable: executable) }
-        guard let decoder else { open(nil); return }
-        deadline = now + 4
+        guard let decoder else { stopSampling(); return }
+        // Until the first reply, the file may be on a slow network mount.
+        deadline = now + (frames.first?.remote == false ? 4 : 30)
         decoder.request(time) { [weak self, weak decoder] frame in
             guard let self, let decoder, self.decoder === decoder, let deadline = self.deadline else { return }
-            guard self.now < deadline, let frame, abs(frame.time - time) <= 3 else { self.open(nil); return }
+            guard self.now < deadline, let frame, abs(frame.time - time) <= 3 else { self.stopSampling(); return }
             self.deadline = nil
             self.recoveryDelay = 1.2
-            self.frames.append(frame.image)
+            self.frames.append(frame)
             self.nextRead = self.now + (frame.remote ? 2 : 1)
         }
     }
@@ -143,5 +144,10 @@ final class TimelineThumbnails: ObservableObject {
         decoder?.stop()
         decoder = nil
         deadline = nil
+    }
+
+    private func stopSampling() {
+        stopDecoder()
+        file = nil
     }
 }

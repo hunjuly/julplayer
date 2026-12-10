@@ -45,7 +45,44 @@ enum TimelineThumbnailTests {
         precondition(reader.terminationStatus != 0 && (bytes?.isEmpty ?? true))
     }
 
+    // Reply as a mounted drive, delay minute one, then fail to read minute two.
+    static func slowReader(_ marker: URL) throws {
+        while let line = readLine(), let time = Double(line) {
+            if time >= 120 {
+                try Data().write(to: marker)
+                return
+            }
+            if time == 60 { Thread.sleep(forTimeInterval: 5) }
+            var reply = withUnsafeBytes(of: time) { Data($0) }
+            let dimensions: [UInt32] = [1, 1, 1]
+            dimensions.withUnsafeBytes { reply.append(contentsOf: $0) }
+            reply.append(contentsOf: [0, 0, 255, 0])
+            try FileHandle.standardOutput.write(contentsOf: reply)
+        }
+    }
+
+    static func checkSlowMount(in directory: URL) {
+        let marker = directory.appendingPathComponent("reader.smb-test")
+        let thumbnails = TimelineThumbnails(executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+        thumbnails.open(marker)
+        defer { thumbnails.open(nil) }
+        let deadline = Date().addingTimeInterval(16)
+        while !FileManager.default.fileExists(atPath: marker.path), Date() < deadline {
+            thumbnails.tick(duration: 180, busy: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.025))
+        }
+        precondition(FileManager.default.fileExists(atPath: marker.path), "The slow network read was cut short")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        precondition(thumbnails.image(at: 0, duration: 180) != nil)
+        precondition(thumbnails.image(at: 60, duration: 180) != nil, "A failed read cleared the cached minutes")
+        precondition(thumbnails.image(at: 120, duration: 180) == nil)
+    }
+
     static func main() throws {
+        if CommandLine.arguments[1].hasSuffix(".smb-test") {
+            try slowReader(URL(fileURLWithPath: CommandLine.arguments[1]))
+            return
+        }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -56,6 +93,7 @@ enum TimelineThumbnailTests {
         try movie(second, scenes: [blue, red, green])
         let executable = URL(fileURLWithPath: CommandLine.arguments[1])
         try checkUnseekableStream(executable, source: first)
+        checkSlowMount(in: dir)
         let thumbnails = TimelineThumbnails(executable: executable)
         defer { thumbnails.open(nil) }
 
@@ -90,6 +128,6 @@ enum TimelineThumbnailTests {
         thumbnails.open(nil)
         pump()
         precondition(cached(1) == nil)
-        print("Minute samples, cached hover frames, unseekable input, playback priority and file switching passed.")
+        print("Minute samples, slow network reads, cached frames, unseekable input, playback priority and file switching passed.")
     }
 }

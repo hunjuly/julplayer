@@ -8,8 +8,8 @@
 #include <sys/resource.h>
 
 // A private, read-only decoder. The app can terminate it even if a mounted file stops responding.
-static bool wait_for_frame(mpv_handle *player) {
-    int64_t deadline = mpv_get_time_us(player) + 4000000;
+static bool wait_for_frame(mpv_handle *player, int64_t timeout_us) {
+    int64_t deadline = mpv_get_time_us(player) + timeout_us;
     while (mpv_get_time_us(player) < deadline) {
         mpv_event *event = mpv_wait_event(player, 0.10);
         if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) return true;
@@ -18,7 +18,7 @@ static bool wait_for_frame(mpv_handle *player) {
     return false;
 }
 
-static bool open_video(mpv_handle *player, const char *path) {
+static bool open_video(mpv_handle *player, const char *path, int64_t timeout_us) {
     const char *options[][2] = {
         {"config", "no"}, {"load-scripts", "no"}, {"terminal", "no"}, {"input-terminal", "no"},
         {"vo", "null"}, {"audio", "no"}, {"sub", "no"}, {"sub-auto", "no"}, {"audio-file-auto", "no"},
@@ -32,7 +32,7 @@ static bool open_video(mpv_handle *player, const char *path) {
     }
     if (mpv_initialize(player) < 0) return false;
     const char *load[] = {"loadfile", path, "replace", NULL};
-    if (mpv_command(player, load) < 0 || !wait_for_frame(player)) return false;
+    if (mpv_command(player, load) < 0 || !wait_for_frame(player, timeout_us)) return false;
     int seekable = 0, partial = 0;
     return mpv_get_property(player, "seekable", MPV_FORMAT_FLAG, &seekable) >= 0 && seekable &&
            mpv_get_property(player, "partially-seekable", MPV_FORMAT_FLAG, &partial) >= 0 && !partial;
@@ -75,11 +75,11 @@ static bool frame_time(mpv_handle *player, double *seconds) {
             mpv_get_property(player, "time-pos", MPV_FORMAT_DOUBLE, seconds) >= 0) && isfinite(*seconds);
 }
 
-static bool seek_to(mpv_handle *player, double seconds) {
+static bool seek_to(mpv_handle *player, double seconds, int64_t timeout_us) {
     char target[48];
     snprintf(target, sizeof(target), "%.6f", seconds);
     const char *seek[] = {"seek", target, "absolute+exact", NULL};
-    return mpv_command(player, seek) >= 0 && wait_for_frame(player);
+    return mpv_command(player, seek) >= 0 && wait_for_frame(player, timeout_us);
 }
 
 static bool send_frame(mpv_handle *player, double seconds, bool remote) {
@@ -96,16 +96,17 @@ int main(int argc, char **argv) {
     setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
     mpv_handle *player = mpv_create();
     if (!player) return 1;
-    bool ready = open_video(player, argv[1]);
     struct statfs volume;
-    bool remote = ready && (statfs(argv[1], &volume) != 0 || !(volume.f_flags & MNT_LOCAL));
+    bool remote = statfs(argv[1], &volume) != 0 || !(volume.f_flags & MNT_LOCAL);
+    int64_t timeout_us = remote ? 30000000 : 4000000;
+    bool ready = open_video(player, argv[1], timeout_us);
     bool first = true;
     char line[96];
     while (ready && fgets(line, sizeof(line), stdin)) {
         double seconds;
         if (sscanf(line, "%lf", &seconds) != 1 || !isfinite(seconds) || seconds < 0) break;
         // Opening the paused decoder already produced the first frame.
-        if ((!first || seconds > 0) && !seek_to(player, seconds)) break;
+        if ((!first || seconds > 0) && !seek_to(player, seconds, timeout_us)) break;
         first = false;
         double actual;
         if (!frame_time(player, &actual)) break;
