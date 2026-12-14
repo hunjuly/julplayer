@@ -343,7 +343,7 @@ private struct SeekArrow: View {
         let symbol = Image(systemName: backwards ? "gobackward" : "goforward")
         Group {
             if abs(seconds) == 10 {
-                let gray = Color(white: 0.55)
+                let gray = Color(white: 0.42)
                 // Mirror the highlighted sector so it follows each arrow to its tip.
                 symbol.foregroundStyle(AngularGradient(stops: [
                     .init(color: .white, location: 0),
@@ -355,7 +355,7 @@ private struct SeekArrow: View {
                 symbol.foregroundStyle(.white)
             }
         }
-        .font(.system(size: 15, weight: .medium))
+        .font(.system(size: 15, weight: .bold))
     }
 }
 

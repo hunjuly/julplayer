@@ -415,7 +415,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private func fileButton(_ symbol: String, label: String, shortcut: String, action: Selector) -> NSButton {
         let button = NSButton(title: "", target: self, action: action)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        button.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        button.symbolConfiguration = .init(pointSize: 13, weight: .semibold)
+        button.contentTintColor = .white
         button.imagePosition = .imageOnly
         button.isBordered = false
         button.toolTip = "\(label) (\(shortcut))"
