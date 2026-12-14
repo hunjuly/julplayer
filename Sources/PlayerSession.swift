@@ -104,7 +104,6 @@ final class PlayerSession: ObservableObject {
             windowStateChanged?()
         }
     }
-    @Published private(set) var playlistVisible = false { didSet { windowStateChanged?() } }
     @Published var dropHint: String?
     @Published private(set) var controlsVisible = true { didSet { windowStateChanged?() } }
     @Published var pipActive = false {
@@ -122,7 +121,6 @@ final class PlayerSession: ObservableObject {
     var videoSizeDidChange: (() -> Void)?
     var windowStateChanged: (() -> Void)?
     weak var window: NSWindow?
-    weak var playlistArea: NSView?
     @Published private(set) var videoDisplaySize: CGSize?
     var current: Clip? { clips.first { $0.id == selection } }
     var duration: Double { current?.duration ?? 0 }
@@ -560,14 +558,6 @@ final class PlayerSession: ObservableObject {
         picker.title = "외부 자막 열기"; picker.allowsMultipleSelection = true; picker.allowedContentTypes = LocalMedia.subtitleTypes
         picker.beginSheetModal(for: window) { [weak self] answer in if answer == .OK { self?.addSubtitles(picker.urls) } }
     }
-    func setPlaylistVisible(_ visible: Bool) {
-        if visible, panel != nil { panel = nil }
-        guard playlistVisible != visible else { return }
-        playlistVisible = visible
-    }
-
-    func dismissPlaylist() { setPlaylistVisible(false) }
-
     private func addSubtitles(_ urls: [URL], select: Bool = true) {
         guard let movie = current?.url, !urls.isEmpty, let engine else { return }
         guard loaded && sidecarsReady else { pendingSubtitles += urls.map { ($0, select) }; return }

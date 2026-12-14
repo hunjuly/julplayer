@@ -40,15 +40,6 @@ struct PlayerView: View {
                             .accessibilityIdentifier("playback-message")
                     }
                 }
-                .overlay(alignment: .trailing) {
-                    if session.playlistVisible {
-                        PlaylistOverlay(session: session)
-                            .frame(width: min(336, area.size.width * 0.78))
-                            .background(PlayerHitArea { session.playlistArea = $0 })
-                            .padding(.bottom, session.controlsVisible && session.selection != nil
-                                ? PlaybackControlLayout.barHeight : 0)
-                    }
-                }
                 .overlay(alignment: .top) {
                     PanelBackground(atTop: true)
                         .frame(height: area.safeAreaInsets.top)
@@ -83,7 +74,7 @@ struct PlayerView: View {
             ZStack(alignment: .bottom) {
                 ZStack {
                     Color.black
-                    VideoWindowGestures(fullScreenOnDoubleClick: session.selection != nil, onClick: session.dismissPlaylist)
+                    VideoWindowGestures(fullScreenOnDoubleClick: session.selection != nil)
                         .accessibilityHidden(true)
                     if session.selection == nil {
                         VStack(spacing: 10) {
@@ -149,17 +140,14 @@ struct PlayerView: View {
 
 private struct VideoWindowGestures: NSViewRepresentable {
     let fullScreenOnDoubleClick: Bool
-    var onClick: (() -> Void)?
 
     func makeNSView(context: Context) -> GestureView { GestureView() }
     func updateNSView(_ view: GestureView, context: Context) {
         view.fullScreenOnDoubleClick = fullScreenOnDoubleClick
-        view.onClick = onClick
     }
 
     final class GestureView: NSView {
         var fullScreenOnDoubleClick = false
-        var onClick: (() -> Void)?
         private var press: NSEvent?
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -180,9 +168,7 @@ private struct VideoWindowGestures: NSViewRepresentable {
 
         override func mouseUp(with event: NSEvent) {
             defer { press = nil }
-            guard let press else { return }
-            if press.clickCount == 1 { onClick?() }
-            else if press.clickCount == 2, fullScreenOnDoubleClick { window?.toggleFullScreen(nil) }
+            if press?.clickCount == 2, fullScreenOnDoubleClick { window?.toggleFullScreen(nil) }
         }
     }
 }
@@ -650,68 +636,5 @@ private struct ChoiceRow: View {
         }
         .buttonStyle(HUDButtonStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-private struct PlaylistOverlay: View {
-    @ObservedObject var session: PlayerSession
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        Playlist(session: session)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(reduceTransparency ? Color(white: 0.12) : Color.black.opacity(0.60))
-            .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(0.16)).frame(width: 1).allowsHitTesting(false) }
-    }
-}
-
-private struct PlayerHitArea: NSViewRepresentable {
-    let attach: (NSView) -> Void
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        attach(view)
-        return view
-    }
-    func updateNSView(_ view: NSView, context: Context) {}
-}
-
-private struct Playlist: View {
-    @ObservedObject var session: PlayerSession
-    private static let rowHeight: CGFloat = 30, spacing: CGFloat = 2, inset: CGFloat = 6
-
-    var body: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(spacing: Self.spacing) {
-                    if session.clips.isEmpty {
-                        Text("재생목록이 비어 있습니다.").foregroundStyle(.secondary).padding(.top, 9)
-                    }
-                    ForEach(session.clips) { clip in
-                        let selected = session.selection == clip.id
-                        let name = clip.url.lastPathComponent
-                        Button {
-                            session.dismissPlaylist()
-                            if session.selection != clip.id { session.select(clip) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(name).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 0)
-                                if selected { Image(systemName: "checkmark").foregroundStyle(amber) }
-                            }
-                            .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                            .padding(.horizontal, 9).frame(height: Self.rowHeight)
-                            .background(selected ? .white.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(HUDButtonStyle()).help(name)
-                        .accessibilityLabel(name).accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                .padding(Self.inset)
-            }
-            .onAppear { if let id = session.selection { reader.scrollTo(id, anchor: .center) } }
-            .onChange(of: session.selection) { id in if let id { reader.scrollTo(id, anchor: .center) } }
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .accessibilityLabel("재생목록")
     }
 }
