@@ -328,40 +328,34 @@ private struct Controls: View {
         return Button {
             session.skip(by: seconds)
         } label: {
-            Group {
-                if number == 10 {
-                    HalfCircleArrow().scaleEffect(x: backwards ? -1 : 1, y: 1)
-                } else {
-                    Image(systemName: backwards ? "gobackward" : "goforward")
-                        .font(.system(size: 15, weight: .medium))
-                }
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 32)
+            SeekArrow(seconds: seconds)
+                .frame(maxWidth: .infinity, minHeight: 32)
         }
         .buttonStyle(HUDButtonStyle()).help(label).accessibilityLabel(label)
     }
 }
 
-private struct HalfCircleArrow: View {
-    var body: some View {
-        Canvas { context, _ in
-            context.translateBy(x: 8.35, y: 8.7)
-            context.rotate(by: .degrees(35))
-            let radius: CGFloat = 6
-            var arc = Path()
-            arc.addArc(center: .zero, radius: radius, startAngle: .degrees(90), endAngle: .degrees(270), clockwise: false)
-            context.stroke(arc, with: .foreground, style: StrokeStyle(lineWidth: 1.55, lineCap: .round))
+private struct SeekArrow: View {
+    let seconds: Int
 
-            context.translateBy(x: 0, y: -radius)
-            var head = Path()
-            head.move(to: CGPoint(x: -0.4, y: -2.4))
-            head.addLine(to: CGPoint(x: 3.25, y: 0))
-            head.addLine(to: CGPoint(x: -0.4, y: 2.4))
-            head.closeSubpath()
-            context.fill(head, with: .foreground)
+    var body: some View {
+        let backwards = seconds < 0
+        let symbol = Image(systemName: backwards ? "gobackward" : "goforward")
+        Group {
+            if abs(seconds) == 10 {
+                let gray = Color(white: 0.55)
+                // Mirror the highlighted sector so it follows each arrow to its tip.
+                symbol.foregroundStyle(AngularGradient(stops: [
+                    .init(color: .white, location: 0),
+                    .init(color: .white, location: 0.30),
+                    .init(color: gray, location: 0.30),
+                    .init(color: gray, location: 1)
+                ], center: .center, angle: .degrees(backwards ? 252 : 180)))
+            } else {
+                symbol.foregroundStyle(.white)
+            }
         }
-        .frame(width: 16, height: 16)
+        .font(.system(size: 15, weight: .medium))
     }
 }
 

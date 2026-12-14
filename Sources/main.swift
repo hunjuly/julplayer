@@ -83,8 +83,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private var window: PlayerWindow!
     private let filename = NSTextField(labelWithString: "")
     private let playlistPosition = NSTextField(labelWithString: "")
-    private lazy var previousButton = fileButton("arrow.left", label: "이전 영상", shortcut: "⌘←", action: #selector(previousFile))
-    private lazy var nextButton = fileButton("arrow.right", label: "다음 영상", shortcut: "⌘→", action: #selector(nextFile))
+    private lazy var previousButton = fileButton("backward.end.fill", label: "이전 영상", shortcut: "⌘←", action: #selector(previousFile))
+    private lazy var nextButton = fileButton("forward.end.fill", label: "다음 영상", shortcut: "⌘→", action: #selector(nextFile))
     private lazy var fileNavigation: NSStackView = {
         let stack = NSStackView(views: [previousButton, playlistPosition, nextButton])
         stack.orientation = .horizontal
@@ -397,7 +397,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         filename.toolTip = name
         playlistPosition.stringValue = number > 0 ? "\(number)/\(count)" : ""
         if let font = playlistPosition.font {
-            // Keep both arrows still when the current number gains or loses a digit.
+            // Keep the buttons still when the current number gains or loses a digit.
             let widest = "\(count)/\(count)" as NSString
             positionWidth.constant = ceil(widest.size(withAttributes: [.font: font]).width) + 4
         }
@@ -415,6 +415,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private func fileButton(_ symbol: String, label: String, shortcut: String, action: Selector) -> NSButton {
         let button = NSButton(title: "", target: self, action: action)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        button.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         button.imagePosition = .imageOnly
         button.isBordered = false
         button.toolTip = "\(label) (\(shortcut))"
