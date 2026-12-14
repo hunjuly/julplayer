@@ -28,12 +28,12 @@ enum PlaybackControlLayoutTests {
         for hdr in [false, true] {
             let wide = PlaybackControlLayout(width: 960, sourceIsHDR: hdr)
             let medium = PlaybackControlLayout(width: 550, sourceIsHDR: hdr)
-            let compact = PlaybackControlLayout(width: 430, sourceIsHDR: hdr)
-            let expected: [PlaybackControlLayout.Item] = [.audio, .subtitles]
+            let compact = PlaybackControlLayout(width: 400, sourceIsHDR: hdr)
+            let expected: [PlaybackControlLayout.Item] = [.audio, .subtitles, .pip]
             precondition(wide.leadingSpan == wide.trailingSpan)
-            let fullTransport: [PlaybackControlLayout.Item] = [.previous, .back60, .back10, .play, .ahead10, .ahead60, .next]
+            let fullTransport: [PlaybackControlLayout.Item] = [.back60, .back10, .play, .ahead10, .ahead60]
             precondition(wide.transport == fullTransport && medium.transport == fullTransport)
-            precondition(compact.transport == [.previous, .back10, .play, .ahead10, .next] && compact.sound == [.mute, .volume])
+            precondition(compact.transport == [.back10, .play, .ahead10] && compact.sound == [.mute, .volume])
             for layout in [wide, medium, compact] {
                 precondition(layout.options == (hdr ? [.brightness] : []) + expected)
             }

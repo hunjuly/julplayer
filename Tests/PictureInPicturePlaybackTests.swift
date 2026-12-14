@@ -94,6 +94,32 @@ enum PictureInPicturePlaybackTests {
             wait("Missed the end of the last call") { !session.callActive }
         }
         wait("Playback did not advance") { session.position > 0.3 }
+        session.setWindowMinimized(true)
+        wait("Minimizing did not pause") { !session.playing && CMTimebaseGetRate(clock) == 0 }
+        let minimizedAt = CMTimebaseGetTime(clock).seconds
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        precondition(abs(CMTimebaseGetTime(clock).seconds - minimizedAt) < 0.1)
+        session.setWindowMinimized(false)
+        wait("Restoring did not continue from the paused position") {
+            session.playing && session.position > minimizedAt && session.position < minimizedAt + 1
+        }
+        play(false)
+        session.setWindowMinimized(true)
+        session.setWindowMinimized(false)
+        precondition(!session.playing, "Restoring resumed a manually paused file")
+        play(true)
+        ring()
+        session.setWindowMinimized(true)
+        hangUp()
+        precondition(!session.playing, "The end of a call resumed a minimized player")
+        session.setWindowMinimized(false)
+        wait("Restoring after the call did not resume") { session.playing }
+        session.setWindowMinimized(true)
+        ring()
+        session.setWindowMinimized(false)
+        precondition(!session.playing, "Restoring resumed a player during a call")
+        hangUp()
+        wait("The end of an overlapping call did not resume") { session.playing }
         ring()
         let stoppedAt = CMTimebaseGetTime(clock).seconds
         setCallState(true, post: true)
@@ -145,6 +171,6 @@ enum PictureInPicturePlaybackTests {
         play(true)
         wait("Explicit replay of the last file did not start") { session.playing && session.position > 0 && session.position < 2 }
         precondition(completions == 6)
-        print("Picture in Picture and call interruption tests passed.")
+        print("Picture in Picture, minimize/restore, and call interruption tests passed.")
     }
 }

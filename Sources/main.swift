@@ -4,8 +4,7 @@ import SwiftUI
 
 private extension NSToolbarItem.Identifier {
     static let filename = Self("filename")
-    static let playlist = Self("playlist")
-    static let deleteMedia = Self("deleteMedia")
+    static let fileNavigation = Self("fileNavigation")
 }
 
 @MainActor
@@ -79,10 +78,21 @@ private final class PlayerHost: NSHostingView<PlayerView> {
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSToolbarItemValidation, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     let session = PlayerSession()
     private var window: PlayerWindow!
     private let filename = NSTextField(labelWithString: "")
+    private let playlistPosition = NSTextField(labelWithString: "")
+    private lazy var previousButton = fileButton("arrow.left", label: "이전 영상", shortcut: "⌘←", action: #selector(previousFile))
+    private lazy var nextButton = fileButton("arrow.right", label: "다음 영상", shortcut: "⌘→", action: #selector(nextFile))
+    private lazy var fileNavigation: NSStackView = {
+        let stack = NSStackView(views: [previousButton, playlistPosition, nextButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 2
+        return stack
+    }()
+    private lazy var positionWidth = playlistPosition.widthAnchor.constraint(equalToConstant: 0)
     private var titleUpdates: AnyCancellable?
     private lazy var filenameWidthLimit = filename.widthAnchor.constraint(lessThanOrEqualToConstant: 1)
     private var events: Any?
@@ -120,6 +130,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         filename.setContentCompressionResistancePriority(flexible, for: .horizontal)
         filename.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         filename.widthAnchor.constraint(greaterThanOrEqualToConstant: 1).isActive = true
+        playlistPosition.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        playlistPosition.alignment = .center
+        playlistPosition.setAccessibilityLabel("재생 순서")
+        positionWidth.isActive = true
         updateFilenameWidth()
         filenameWidthLimit.isActive = true
         window.toolbarStyle = .unifiedCompact
@@ -167,16 +181,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             self?.updateWindowState()
         }
         session.windowStateChanged = { [weak self] in self?.updateWindowState() }
-        titleUpdates = session.$clips.combineLatest(session.$selection)
-            .map { clips, selection in
-                guard let index = clips.firstIndex(where: { $0.id == selection }) else { return "" }
-                return "\(index + 1)/\(clips.count) · \(clips[index].url.lastPathComponent)"
+        titleUpdates = session.$clips.combineLatest(session.$selection, session.$deletionInProgress)
+            .map { clips, selection, deleting -> (String, Int, Int, Bool) in
+                guard let index = clips.firstIndex(where: { $0.id == selection }) else { return ("", 0, 0, false) }
+                return (clips[index].url.lastPathComponent, index + 1, clips.count, deleting)
             }
-            .removeDuplicates()
-            .sink { [weak self] title in
-                self?.window.title = title
-                self?.filename.stringValue = title
-                self?.filename.toolTip = title
+            .removeDuplicates(by: ==)
+            .sink { [weak self] name, number, count, deleting in
+                self?.updateTitle(name: name, number: number, count: count, deleting: deleting)
             }
         ready = true
         session.start(opening: pendingURLs)
@@ -198,8 +210,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     func windowWillClose(_ notification: Notification) {
         session.setPlaying(false)
     }
+    func windowWillMiniaturize(_ notification: Notification) {
+        if !session.pipActive { session.setWindowMinimized(true) }
+    }
     func windowDidDeminiaturize(_ notification: Notification) {
         if session.pipActive { session.pip?.stop() }
+        session.setWindowMinimized(false)
         applyWindowSize()
     }
     func windowWillStartLiveResize(_ notification: Notification) {
@@ -334,7 +350,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     func application(_ application: NSApplication, open urls: [URL]) {
         if ready {
             session.openMedia(urls)
-            if !session.pipActive { window.makeKeyAndOrderFront(nil) }
+            if !session.pipActive {
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                window.makeKeyAndOrderFront(nil)
+            }
         } else { pendingURLs = urls }
     }
     private func updateWindowState() {
@@ -350,20 +369,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = !visible
         }
-        if let yellow = window.standardWindowButton(.miniaturizeButton) {
-            let hasVideo = session.loaded && session.videoDisplaySize != nil && session.pip?.isSupported == true
-            yellow.target = self
-            yellow.action = #selector(minimizeOrShowPiP(_:))
-            yellow.toolTip = hasVideo ? "화면 속 화면 (P 또는 M)" : "최소화 (⌘M)"
-            yellow.setAccessibilityLabel(hasVideo ? "화면 속 화면" : "최소화")
-            yellow.isEnabled = hasVideo || !window.styleMask.contains(.fullScreen)
-        }
         let floating = session.playing && !session.pipActive && !changingFullScreen && !window.styleMask.contains(.fullScreen)
         let level: NSWindow.Level = floating ? .floating : .normal
         if window.level != level {
             window.level = level
         }
-        window.toolbar?.validateVisibleItems()
         updatePlaybackCursor()
     }
 
@@ -381,14 +391,41 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         NSCursor.setHiddenUntilMouseMoves(hidden)
     }
 
+    private func updateTitle(name: String, number: Int, count: Int, deleting: Bool) {
+        window.title = name
+        filename.stringValue = name
+        filename.toolTip = name
+        playlistPosition.stringValue = number > 0 ? "\(number)/\(count)" : ""
+        if let font = playlistPosition.font {
+            // Keep both arrows still when the current number gains or loses a digit.
+            let widest = "\(count)/\(count)" as NSString
+            positionWidth.constant = ceil(widest.size(withAttributes: [.font: font]).width) + 4
+        }
+        previousButton.isEnabled = number > 1 && !deleting
+        nextButton.isEnabled = number < count && !deleting
+        fileNavigation.isHidden = number == 0
+        updateFilenameWidth()
+    }
+
     private func updateFilenameWidth() {
-        // Reserve equal space for the window controls on the left and the two buttons on the right.
-        let sideInset: CGFloat = 92
+        let sideInset = max(92, fileNavigation.fittingSize.width + 20)
         filenameWidthLimit.constant = max(1, window.frame.width - 2 * sideInset)
     }
 
+    private func fileButton(_ symbol: String, label: String, shortcut: String, action: Selector) -> NSButton {
+        let button = NSButton(title: "", target: self, action: action)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.toolTip = "\(label) (\(shortcut))"
+        button.setAccessibilityLabel(label)
+        button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        return button
+    }
+
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.filename, .flexibleSpace, .playlist, .deleteMedia]
+        [.filename, .flexibleSpace, .fileNavigation]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         toolbarDefaultItemIdentifiers(toolbar)
@@ -401,34 +438,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             item.view = filename
             item.visibilityPriority = .low
             item.isBordered = false
-        case .deleteMedia:
-            item.label = "현재 영상과 자막 삭제"
-            item.toolTip = "현재 영상과 자막 삭제 (⌫)"
-            item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: item.label)
-            item.target = self; item.action = #selector(deleteFile)
-        case .playlist:
-            item.label = "재생목록"
-            item.toolTip = "재생목록 열기 (L)"
-            item.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: item.label)
-            item.target = self
-            item.action = #selector(showPlaylist(_:))
-            let button = NSButton(title: "", target: self, action: item.action)
-            button.image = item.image
-            button.imagePosition = .imageOnly
-            button.bezelStyle = .toolbar
-            button.setAccessibilityLabel(item.label)
-            button.toolTip = item.toolTip
-            item.view = button
+        case .fileNavigation:
+            item.label = "영상 이동"
+            item.view = fileNavigation
+            item.isBordered = false
+            item.visibilityPriority = .high
         default: return nil
         }
         return item
-    }
-
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        switch item.itemIdentifier {
-        case .deleteMedia: return session.current != nil && !session.deletionInProgress
-        default: return true
-        }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -592,7 +609,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             case 49: if !event.isARepeat { self.togglePlay() }
             case 8: if !event.isARepeat { self.toggleCaptions() }
             case 3, 36, 76: if !event.isARepeat { self.fullScreen() }
-            case 37: if !event.isARepeat { self.showPlaylist(nil) }
+            case 37: if !event.isARepeat { self.showPlaylist() }
             default: return event
             }
             return nil
@@ -625,6 +642,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     @objc private func audioPanel() { session.panel = .stream(.audio) }
     @objc private func subtitlePanel() { session.panel = .stream(.subtitle) }
     private func stepFile(_ offset: Int) {
+        guard window.attachedSheet == nil, !session.deletionInProgress else { return }
         if let clip = session.stepFile(offset) {
             session.showFeedback("\(offset < 0 ? "이전 영상" : "다음 영상") · \(clip.url.lastPathComponent)")
         } else {
@@ -640,11 +658,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         return target
     }
     @objc private func minimizeWindow(_ sender: Any?) { windowToMinimize?.miniaturize(sender) }
-    @objc private func minimizeOrShowPiP(_ sender: NSButton) {
-        guard window.attachedSheet == nil else { return }
-        if session.pip?.canStart == true { togglePiP() }
-        else { window.miniaturize(sender) }
-    }
     @objc private func deleteFile() { session.deleteCurrent() }
     @objc private func deleteFileImmediately() { session.deleteCurrent(requiresConfirmation: false) }
     @objc private func associate(_ sender: NSMenuItem) {
@@ -711,14 +724,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         session.select(clip)
     }
 
-    @objc private func showPlaylist(_ sender: Any?) {
+    private func showPlaylist() {
         guard window.attachedSheet == nil, !trackingPlaylist else { return }
         if session.panel != nil { session.panel = nil }
-        var topRight = NSPoint(x: window.frame.maxX - 8, y: window.frame.maxY - 8)
-        if let button = sender as? NSView, let host = button.window {
-            let rect = host.convertToScreen(button.convert(button.bounds, to: nil))
-            topRight = NSPoint(x: rect.maxX, y: rect.minY - 2)
-        }
+        let topRight = NSPoint(x: window.frame.maxX - 8, y: window.frame.maxY - 8)
         let point = NSPoint(x: max(window.frame.minX, topRight.x - playlistMenu.size.width), y: topRight.y)
         let selected = playlistMenu.items.first { ($0.representedObject as? UUID) == session.selection }
         playlistMenu.popUp(positioning: selected, at: point, in: nil)

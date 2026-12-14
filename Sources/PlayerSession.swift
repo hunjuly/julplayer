@@ -139,7 +139,8 @@ final class PlayerSession: ObservableObject {
     private var folderScan: Task<Void, Never>?
     private let callMonitor: CallActivityMonitor
     private(set) var callActive = false
-    private var resumeAfterCall: UUID?
+    private var windowMinimized = false
+    private var resumeAfterInterruption: UUID?
     // mpv can pause itself on the last frame before the next poll reports EOF.
     private var playRequested = false
     private enum EndState { case none, reached, playlistFinished }
@@ -186,7 +187,8 @@ final class PlayerSession: ObservableObject {
         thumbnails.open(nil)
         callMonitor.stop()
         callActive = false
-        resumeAfterCall = nil
+        windowMinimized = false
+        resumeAfterInterruption = nil
         timer?.invalidate(); timer = nil
         folderScan?.cancel()
         fileTicket += 1; folderScan = nil; playRequested = false
@@ -243,7 +245,7 @@ final class PlayerSession: ObservableObject {
         }
         if let error = changes["error"] as? String {
             thumbnails.open(nil)
-            resumeAfterCall = nil
+            resumeAfterInterruption = nil
             playRequested = false; endState = .none; loaded = false; videoDisplaySize = nil; setPlayingUI(false)
             sourceIsHDR = false
             show("재생할 수 없습니다. \(current.title) (\(error))", seconds: 12)
@@ -321,19 +323,36 @@ final class PlayerSession: ObservableObject {
     }
     private func callActivityChanged(_ active: Bool) {
         callActive = active
-        if active {
-            guard playRequested, let selection else { return }
-            setPlaying(false)
-            resumeAfterCall = selection
-            showFeedback("통화로 일시 정지")
-        } else if let interrupted = resumeAfterCall, interrupted == selection {
-            setPlaying(true)
-            showFeedback("통화 종료 · 재생")
+        if updateInterruption(began: active) {
+            showFeedback(active ? "통화로 일시 정지" : "통화 종료 · 재생")
         }
     }
 
+    func setWindowMinimized(_ minimized: Bool) {
+        guard windowMinimized != minimized else { return }
+        windowMinimized = minimized
+        _ = updateInterruption(began: minimized)
+    }
+
+    private func updateInterruption(began: Bool) -> Bool {
+        if began {
+            guard playRequested, let selection else { return false }
+            setPlaying(false)
+            resumeAfterInterruption = selection
+        } else {
+            guard !windowMinimized, !callActive, let interrupted = resumeAfterInterruption,
+                  interrupted == selection else { return false }
+            setPlaying(true)
+        }
+        return true
+    }
+
     func setPlaying(_ value: Bool) {
-        resumeAfterCall = nil
+        if value, windowMinimized {
+            resumeAfterInterruption = selection
+            return
+        }
+        resumeAfterInterruption = nil
         guard let current, value != playRequested else { return }
         playRequested = value
         // PiP pauses for a skip and resumes after its completion, even at EOF.
@@ -494,8 +513,9 @@ final class PlayerSession: ObservableObject {
         sidecarsReady = false
         explicitTrackIDs.removeAll()
         pendingSubtitles.removeAll()
-        resumeAfterCall = nil
-        playRequested = clip != nil && (!callActive || playRequested)
+        let shouldPlay = clip != nil && (!callActive || playRequested)
+        resumeAfterInterruption = windowMinimized && shouldPlay ? clip?.id : nil
+        playRequested = shouldPlay && !windowMinimized
         videoDisplaySize = nil
         sourceIsHDR = false
         smallPictureSize = nil
@@ -507,6 +527,7 @@ final class PlayerSession: ObservableObject {
         guard let clip else { pip?.stop(); engine?.stop(); pip?.invalidate(); finishPendingSeeks(); return }
         if let engine, !engine.load(clip.url.path, paused: true) {
             playRequested = false
+            resumeAfterInterruption = nil
             show("파일을 열 수 없습니다. \(clip.title)")
             finishPendingSeeks()
         }
@@ -611,7 +632,7 @@ final class PlayerSession: ObservableObject {
         deletionInProgress = true
         thumbnails.yieldToPlayback(closeFile: true)
         let movie = clip.url
-        let resumeIfKept = playRequested || resumeAfterCall == clip.id
+        let resumeIfKept = playRequested || resumeAfterInterruption == clip.id
         if resumeIfKept { setPlaying(false) }
         let shared = Set(manualSubs.filter { $0.key != movie }.flatMap(\.value).map(\.standardizedFileURL))
         let attached = manualSubs[movie, default: []]
@@ -620,7 +641,7 @@ final class PlayerSession: ObservableObject {
             defer {
                 deletionInProgress = false
                 if !deleted && resumeIfKept && selection == clip.id {
-                    if callActive { resumeAfterCall = clip.id }
+                    if callActive { resumeAfterInterruption = clip.id }
                     else { setPlaying(true) }
                 }
             }

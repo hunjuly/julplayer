@@ -55,7 +55,7 @@ enum PlayerWindowLayout {
 
 struct PlaybackControlLayout: Equatable {
     enum Item: Hashable {
-        case previous, back60, back10, play, ahead10, ahead60, next, mute, volume, brightness, audio, subtitles
+        case back60, back10, play, ahead10, ahead60, mute, volume, brightness, audio, subtitles, pip
 
         var width: CGFloat {
             switch self {
@@ -75,11 +75,11 @@ struct PlaybackControlLayout: Equatable {
     static let barHeight: CGFloat = 68
     private static let sections: [[Item]] = [
         [.mute, .volume],
-        [.previous, .back60, .back10, .play, .ahead10, .ahead60, .next],
-        [.brightness, .audio, .subtitles]
+        [.back60, .back10, .play, .ahead10, .ahead60],
+        [.brightness, .audio, .subtitles, .pip]
     ]
     private static let priorities: [[Item]] = [
-        [.back10, .ahead10], [.brightness], [.previous, .next], [.mute], [.subtitles],
+        [.back10, .ahead10], [.brightness], [.pip], [.mute], [.subtitles],
         [.audio], [.volume], [.back60, .ahead60]
     ]
 

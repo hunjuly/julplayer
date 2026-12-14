@@ -296,8 +296,13 @@ private struct Controls: View {
         case .subtitles:
             let on = session.streams.contains { $0.kind == .subtitle && $0.selected }
             IconControl(on ? "captions.bubble.fill" : "captions.bubble", label: "자막 스트림 및 싱크") { session.panel = .stream(.subtitle) }
-        case .previous: fileButton(-1)
-        case .next: fileButton(1)
+        case .pip:
+            let available = session.pipActive || (session.loaded && session.videoDisplaySize != nil && session.pip?.isSupported == true)
+            IconControl(session.pipActive ? "pip.exit" : "pip.enter",
+                        label: session.pipActive ? "화면 속 화면 종료 (P 또는 M)" : "화면 속 화면 (P 또는 M)") {
+                session.pip?.toggle()
+            }
+            .disabled(!available).opacity(available ? 1 : 0.32)
         case .back60: seekButton(-60)
         case .back10: seekButton(-10)
         case .ahead10: seekButton(10)
@@ -313,14 +318,6 @@ private struct Controls: View {
             }
             .buttonStyle(HUDButtonStyle()).accessibilityLabel(label).help("\(label) (Space)")
         }
-    }
-
-    private func fileButton(_ direction: Int) -> some View {
-        let available = session.adjacent(direction) != nil
-        return IconControl(direction < 0 ? "backward.end.fill" : "forward.end.fill",
-                           label: direction < 0 ? "이전 파일 (⌘←)" : "다음 파일 (⌘→)", size: 14) { session.stepFile(direction) }
-            .disabled(!available).opacity(available ? 1 : 0.32)
-            .footerShadow()
     }
 
     private func seekButton(_ seconds: Int) -> some View {
