@@ -32,7 +32,7 @@ private final class PlayerWindow: NSWindow {
 private final class PlayerHost: NSHostingView<PlayerView> {
     private var session: PlayerSession { rootView.session }
     private lazy var pointerTracking = NSTrackingArea(rect: .zero,
-        options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .enabledDuringMouseDrag],
+        options: [.activeAlways, .inVisibleRect, .mouseMoved, .enabledDuringMouseDrag],
         owner: self, userInfo: nil)
     override var acceptsFirstResponder: Bool { true }
 
@@ -96,9 +96,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private var titleUpdates: AnyCancellable?
     private lazy var filenameWidthLimit = filename.widthAnchor.constraint(lessThanOrEqualToConstant: 1)
     private var events: Any?
+    private var lastPointerLocation = NSEvent.mouseLocation
     private let playlistMenu = NSMenu(title: "재생목록")
     private var playlistUpdates: AnyCancellable?
-    private var trackingPlaylist = false
+    private weak var trackingMenu: NSMenu?
     private var pendingURLs = [URL]()
     private var ready = false
     private var associatingFiles = false
@@ -173,7 +174,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
                 self.requestedSize = nil
             }
             self.updateWindowState()
-            if self.trackingPlaylist { self.playlistMenu.update() }
+            if self.trackingMenu === self.playlistMenu { self.playlistMenu.update() }
         }
         session.videoSizeDidChange = { [weak self] in
             self?.needsVideoHeight = true
@@ -201,12 +202,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationDidBecomeActive(_ notification: Notification) { refreshCursorAfterInteraction() }
     func applicationWillResignActive(_ notification: Notification) { setPlaybackCursorHidden(false) }
     func windowDidResignKey(_ notification: Notification) { setPlaybackCursorHidden(false) }
-    func windowDidBecomeKey(_ notification: Notification) {
-        session.updateControlsForPointer()
-        updateWindowState()
-    }
+    func windowDidBecomeKey(_ notification: Notification) { updateWindowState() }
+    func windowDidEndSheet(_ notification: Notification) { refreshCursorAfterInteraction() }
     func windowWillClose(_ notification: Notification) {
         session.setPlaying(false)
     }
@@ -277,7 +277,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             guard let self, self.changingFullScreen else { return }
             self.changingFullScreen = false
             self.applyWindowSize()
-            self.session.updateControlsForPointer()
             self.updateWindowState()
             self.session.pip?.fullScreenTransitionFinished()
         }
@@ -377,10 +376,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         updatePlaybackCursor()
     }
 
-    private func updatePlaybackCursor(at point: CGPoint = NSEvent.mouseLocation) {
-        let hideCursor = !session.controlsVisible && !session.pipActive && !changingFullScreen && !trackingPlaylist && session.panel == nil
-            && window.styleMask.contains(.fullScreen) && window.isKeyWindow && NSApp.isActive && window.attachedSheet == nil
-            && window.frame.contains(point) && NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber
+    private func refreshCursorAfterInteraction() {
+        // AppKit can restore the pointer as a menu closes or a click finishes.
+        DispatchQueue.main.async { [weak self] in self?.updatePlaybackCursor() }
+    }
+
+    private func updatePlaybackCursor() {
+        guard let window else { return }
+        let point = NSEvent.mouseLocation
+        let hideCursor = window.styleMask.contains(.fullScreen) && !changingFullScreen && !session.pipActive
+            && NSApp.isActive && (window.isKeyWindow || NSApp.keyWindow == nil)
+            && !session.controlsVisible && trackingMenu == nil && session.panel == nil && window.attachedSheet == nil
+            && window.frame.contains(point)
+            && NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber
         setPlaybackCursorHidden(hideCursor)
     }
 
@@ -451,13 +459,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        trackingPlaylist = true
+        trackingMenu = menu
         setPlaybackCursorHidden(false)
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        trackingPlaylist = false
-        updatePlaybackCursor()
+        guard trackingMenu === menu else { return }
+        trackingMenu = nil
+        refreshCursorAfterInteraction()
     }
 
     private func installMenus() {
@@ -465,6 +474,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         func menu(_ title: String) -> NSMenu {
             let top = NSMenuItem()
             let child = NSMenu(title: title)
+            child.delegate = self
             top.submenu = child
             bar.addItem(top)
             return child
@@ -555,21 +565,51 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         NSApp.mainMenu = bar
     }
 
+    private func pointerMoved(_ event: NSEvent) {
+        let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+        guard point != lastPointerLocation else { return }
+        lastPointerLocation = point
+        guard window.isVisible, !window.isMiniaturized, window.attachedSheet == nil,
+              !session.pipActive, window.frame.contains(point) else { return }
+        let front = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        // AppKit can host the full-screen title bar in a separate window.
+        guard front == window.windowNumber || front == window.standardWindowButton(.closeButton)?.window?.windowNumber else { return }
+        session.pointerMoved()
+    }
+
+    private func canNavigateFiles(in target: NSWindow?) -> Bool {
+        guard window.attachedSheet == nil, session.panel == nil, !session.deletionInProgress,
+              !(target?.firstResponder is NSTextView) else { return false }
+        if let target {
+            return target === window || target === window.standardWindowButton(.closeButton)?.window
+        }
+        // A menu shortcut can reach the app without a key window, including during PiP.
+        return session.pipActive || (window.isVisible && !window.isMiniaturized)
+    }
+
     private func installEventMonitor() {
-        let mask: NSEvent.EventTypeMask = [.keyDown, .mouseEntered, .mouseExited, .mouseMoved,
-                                            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let mask: NSEvent.EventTypeMask = [.keyDown, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                          .leftMouseUp, .rightMouseUp, .otherMouseUp]
         events = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            guard let self, !self.trackingPlaylist else { return event }
-            if event.type != .keyDown {
-                let point = NSEvent.mouseLocation
-                self.session.updateControlsForPointer(at: point)
-                self.updatePlaybackCursor(at: point)
+            guard let self, self.trackingMenu == nil else { return event }
+            switch event.type {
+            case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+                self.refreshCursorAfterInteraction()
                 return event
+            case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+                self.pointerMoved(event)
+                return event
+            default: break
+            }
+            let modifiers = event.modifierFlags.intersection([.command,.option,.control,.shift])
+            if modifiers == [.command], event.keyCode == 123 || event.keyCode == 124 {
+                guard self.canNavigateFiles(in: event.window ?? NSApp.keyWindow) else { return event }
+                if !event.isARepeat { self.stepFile(event.keyCode == 123 ? -1 : 1) }
+                return nil
             }
             let playerEvent = event.window === self.window
             let pipWithoutKeyWindow = self.session.pipActive && NSApp.keyWindow == nil
             guard playerEvent || pipWithoutKeyWindow, self.window.attachedSheet == nil, self.session.panel == nil else { return event }
-            let modifiers = event.modifierFlags.intersection([.command,.option,.control,.shift])
             let editor = event.window?.firstResponder as? NSTextView
             if modifiers.isEmpty, editor == nil, event.keyCode == 35 || event.keyCode == 46 {
                 if !event.isARepeat { self.togglePiP() }
@@ -577,15 +617,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             }
             guard playerEvent else { return event }
             if editor != nil { return event }
-            if modifiers == [.command] {
-                let action: () -> Void
-                switch event.keyCode {
-                case 51, 117: action = self.deleteFileImmediately
-                case 123: action = self.previousFile
-                case 124: action = self.nextFile
-                default: return event
-                }
-                if !event.isARepeat { action() }
+            if modifiers == [.command], event.keyCode == 51 || event.keyCode == 117 {
+                if !event.isARepeat { self.deleteFileImmediately() }
                 return nil
             }
             if modifiers == [.option] {
@@ -696,13 +729,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
                 && !(window.firstResponder is NSTextView) && (preset == .minimum || session.current != nil)
         }
         if item.action == #selector(audioPanel) || item.action == #selector(subtitlePanel) { return session.loaded }
-        if [#selector(previousFile), #selector(nextFile), #selector(deleteFile), #selector(deleteFileImmediately),
+        if item.action == #selector(previousFile) || item.action == #selector(nextFile) {
+            let offset = item.action == #selector(previousFile) ? -1 : 1
+            return canNavigateFiles(in: NSApp.keyWindow) && session.adjacent(offset) != nil
+        }
+        if [#selector(deleteFile), #selector(deleteFileImmediately),
             #selector(back60), #selector(forward60)].contains(item.action) {
             guard window?.isKeyWindow == true, window.attachedSheet == nil, session.panel == nil,
                   !(window.firstResponder is NSTextView) else { return false }
             if item.action == #selector(back60) || item.action == #selector(forward60) { return session.loaded }
-            if item.action == #selector(previousFile) { return session.adjacent(-1) != nil }
-            if item.action == #selector(nextFile) { return session.adjacent(1) != nil }
             return session.current != nil && !session.deletionInProgress
         }
         return true
@@ -727,7 +762,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
 
     private func showPlaylist() {
-        guard window.attachedSheet == nil, !trackingPlaylist else { return }
+        guard window.attachedSheet == nil, trackingMenu == nil else { return }
         if session.panel != nil { session.panel = nil }
         let topRight = NSPoint(x: window.frame.maxX - 8, y: window.frame.maxY - 8)
         let point = NSPoint(x: max(window.frame.minX, topRight.x - playlistMenu.size.width), y: topRight.y)

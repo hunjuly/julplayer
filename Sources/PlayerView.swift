@@ -347,10 +347,10 @@ private struct SeekArrow: View {
                 // Mirror the highlighted sector so it follows each arrow to its tip.
                 symbol.foregroundStyle(AngularGradient(stops: [
                     .init(color: .white, location: 0),
-                    .init(color: .white, location: 0.30),
-                    .init(color: gray, location: 0.30),
+                    .init(color: .white, location: 0.50),
+                    .init(color: gray, location: 0.50),
                     .init(color: gray, location: 1)
-                ], center: .center, angle: .degrees(backwards ? 252 : 180)))
+                ], center: .center, angle: .degrees(backwards ? -108 : 108)))
             } else {
                 symbol.foregroundStyle(.white)
             }
