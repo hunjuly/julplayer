@@ -344,16 +344,16 @@ private struct SeekArrow: View {
         Group {
             if abs(seconds) == 10 {
                 let gray = Color(white: 0.42)
-                let left = backwards ? gray : Color.white
-                let right = backwards ? Color.white : gray
-                // Switch sides at six o'clock and in the gap beside the arrowhead.
-                let gap: CGFloat = backwards ? 0.68 : 0.82
+                // Starting at six o'clock, highlight the upper quarter through the arrowhead.
+                // The other color transition falls in the gap alongside the tip.
+                let start: CGFloat = backwards ? 0.43 : 0.25
+                let end: CGFloat = backwards ? 0.75 : 0.57
                 symbol.foregroundStyle(AngularGradient(stops: [
-                    .init(color: right, location: 0.25),
-                    .init(color: left, location: 0.25),
-                    .init(color: left, location: gap),
-                    .init(color: right, location: gap)
-                ], center: .center))
+                    .init(color: gray, location: start),
+                    .init(color: .white, location: start),
+                    .init(color: .white, location: end),
+                    .init(color: gray, location: end)
+                ], center: UnitPoint(x: 0.5, y: 0.54), angle: .degrees(90)))
             } else {
                 symbol.foregroundStyle(.white)
             }
