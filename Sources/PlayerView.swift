@@ -343,12 +343,17 @@ private struct SeekArrow: View {
         let symbol = Image(systemName: backwards ? "gobackward" : "goforward")
         Group {
             if abs(seconds) == 10 {
-                // The arrowhead extends above the ring, lowering its center in the symbol.
-                let ringCenter: CGFloat = 0.54
-                symbol.foregroundStyle(LinearGradient(stops: [
-                    .init(color: .white, location: ringCenter),
-                    .init(color: Color(white: 0.42), location: ringCenter)
-                ], startPoint: .top, endPoint: .bottom))
+                let gray = Color(white: 0.42)
+                let left = backwards ? gray : Color.white
+                let right = backwards ? Color.white : gray
+                // Switch sides at six o'clock and in the gap beside the arrowhead.
+                let gap: CGFloat = backwards ? 0.68 : 0.82
+                symbol.foregroundStyle(AngularGradient(stops: [
+                    .init(color: right, location: 0.25),
+                    .init(color: left, location: 0.25),
+                    .init(color: left, location: gap),
+                    .init(color: right, location: gap)
+                ], center: .center))
             } else {
                 symbol.foregroundStyle(.white)
             }
