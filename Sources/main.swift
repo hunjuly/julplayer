@@ -115,6 +115,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private var lastPointerLocation = NSEvent.mouseLocation
     private let playlistMenu = NSMenu(title: "재생목록")
     private var playlistUpdates: AnyCancellable?
+    private var streamUpdates: AnyCancellable?
     private weak var trackingMenu: NSMenu?
     private var pendingURLs = [URL]()
     private var ready = false
@@ -519,7 +520,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         let file = menu("파일")
         add(file, "동영상 열기", #selector(openFiles), key: "o", target: self)
         add(file, "현재 영상과 자막 삭제", #selector(deleteFile), key: "\u{8}", modifiers: [], target: self)
-        add(file, "현재 영상과 자막 바로 삭제", #selector(deleteFileImmediately), key: "\u{8}", target: self)
         let associationItem = NSMenuItem(title: "기본 플레이어로 연결", action: nil, keyEquivalent: "")
         let formats = NSMenu(title: associationItem.title)
         add(formats, "모든 동영상 형식 연결", #selector(associate(_:)), target: self).representedObject = VideoFileFormat.supported
@@ -555,15 +555,35 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         brightnessMenu.addItem(brightnessSlider)
         brightnessItem.submenu = brightnessMenu
         add(play, "음소거 전환", #selector(toggleMute), target: self)
-        add(play, "자막 켜기 / 끄기", #selector(toggleCaptions), key: "c", modifiers: [], target: self)
-        add(play, "오디오 스트림 및 싱크", #selector(audioPanel), target: self)
-        add(play, "자막 스트림 및 싱크", #selector(subtitlePanel), target: self)
-        let sizeItem = play.addItem(withTitle: "자막 크기", action: nil, keyEquivalent: "")
+        func streamMenu(_ kind: StreamKind) -> NSMenu {
+            let tracks = menu(kind.title)
+            if kind == .subtitle {
+                add(tracks, "자막 끄기", #selector(toggleCaptions), key: "c", modifiers: [], target: self)
+            }
+            tracks.addItem(.separator())
+            for (step, key) in [(-1, "["), (1, "]"), (0, "")] {
+                let title = step == 0 ? "싱크 초기화" : "싱크 " + kind.delayText(Double(step) * kind.syncStep)
+                let item = add(tracks, title, #selector(changeSync(_:)), key: key,
+                               modifiers: kind == .audio && step != 0 ? [.option] : [], target: self)
+                item.representedObject = kind
+                item.tag = step
+            }
+            return tracks
+        }
+        let audio = streamMenu(.audio)
+        let subtitles = streamMenu(.subtitle)
+        subtitles.addItem(.separator())
+        let sizeItem = subtitles.addItem(withTitle: "자막 크기", action: nil, keyEquivalent: "")
         let sizes = NSMenu(title: sizeItem.title)
         for size in SubtitleSize.allCases {
             add(sizes, size.title, #selector(chooseSubtitleSize(_:)), target: self).representedObject = size
         }
         sizeItem.submenu = sizes
+        add(subtitles, "외부 자막 열기", #selector(openSubtitles), target: self)
+        streamUpdates = session.$streams.sink { [weak self] streams in
+            self?.setStreamItems(streams, kind: .audio, in: audio)
+            self?.setStreamItems(streams, kind: .subtitle, in: subtitles)
+        }
         let view = menu("보기")
         for preset in WindowSizePreset.allCases {
             add(view, preset.menuTitle, #selector(chooseWindowSize(_:)), key: preset.rawValue,
@@ -648,7 +668,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             guard playerEvent else { return event }
             if editor != nil { return event }
             if modifiers == [.command], event.keyCode == 51 || event.keyCode == 117 {
-                if !event.isARepeat { self.deleteFileImmediately() }
+                if !event.isARepeat { self.session.deleteCurrent(requiresConfirmation: false) }
+                return nil
+            }
+            if (modifiers.isEmpty || modifiers == [.option]), event.keyCode == 33 || event.keyCode == 30 {
+                self.adjustSync(modifiers.isEmpty ? .subtitle : .audio, steps: event.keyCode == 33 ? -1 : 1)
                 return nil
             }
             if modifiers == [.option] {
@@ -704,8 +728,46 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     @objc private func chooseSubtitleSize(_ sender: NSMenuItem) {
         if let size = sender.representedObject as? SubtitleSize { session.subtitleSize = size }
     }
-    @objc private func audioPanel() { session.panel = .stream(.audio) }
-    @objc private func subtitlePanel() { session.panel = .stream(.subtitle) }
+    @objc private func openSubtitles() { session.chooseSubtitles() }
+    private func setStreamItems(_ streams: [MediaStream], kind: StreamKind, in menu: NSMenu) {
+        for item in menu.items.prefix(while: { $0.action == #selector(chooseStream(_:)) }) {
+            menu.removeItem(item)
+        }
+        let rows = streams.filter { $0.kind == kind }
+        if rows.isEmpty {
+            let empty = menu.insertItem(withTitle: "\(kind.title) 없음", action: #selector(chooseStream(_:)), keyEquivalent: "", at: 0)
+            empty.target = self
+            empty.isEnabled = false
+        }
+        for (index, track) in rows.enumerated() {
+            let item = menu.insertItem(withTitle: "\(index + 1)번 · \(track.title)", action: #selector(chooseStream(_:)),
+                                       keyEquivalent: "", at: index)
+            item.target = self
+            item.representedObject = track
+            item.state = track.selected ? .on : .off
+        }
+        if let toggle = menu.items.first(where: { $0.action == #selector(toggleCaptions) }) {
+            toggle.isHidden = rows.isEmpty
+            toggle.title = rows.contains(where: \.selected) ? "자막 끄기" : "자막 켜기"
+        }
+    }
+    @objc private func chooseStream(_ sender: NSMenuItem) {
+        guard let track = sender.representedObject as? MediaStream else { return }
+        session.selectStream(track.kind, id: track.id)
+    }
+    @objc private func changeSync(_ sender: NSMenuItem) {
+        guard let kind = sender.representedObject as? StreamKind else { return }
+        adjustSync(kind, steps: sender.tag)
+    }
+    private func adjustSync(_ kind: StreamKind, steps: Int) {
+        guard session.loaded, !session.deletionInProgress else { return }
+        guard session.streams.contains(where: { $0.kind == kind }) else {
+            session.showFeedback("\(kind.title) 없음")
+            return
+        }
+        let delay = steps == 0 ? 0 : session.delay(for: kind) + Double(steps) * kind.syncStep
+        session.setDelay(kind, seconds: delay, feedback: true)
+    }
     private func stepFile(_ offset: Int) {
         guard window.attachedSheet == nil, !session.deletionInProgress else { return }
         if let clip = session.stepFile(offset) {
@@ -724,7 +786,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
     @objc private func minimizeWindow(_ sender: Any?) { windowToMinimize?.miniaturize(sender) }
     @objc private func deleteFile() { session.deleteCurrent() }
-    @objc private func deleteFileImmediately() { session.deleteCurrent(requiresConfirmation: false) }
     @objc private func associate(_ sender: NSMenuItem) {
         guard !associatingFiles, let formats = sender.representedObject as? [VideoFileFormat], !formats.isEmpty else { return }
         associatingFiles = true
@@ -758,13 +819,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             return window?.isKeyWindow == true && window.attachedSheet == nil && session.panel == nil
                 && !(window.firstResponder is NSTextView) && (preset == .minimum || session.current != nil)
         }
-        if item.action == #selector(audioPanel) || item.action == #selector(subtitlePanel) { return session.loaded }
+        let canChangeStreams = session.loaded && window?.attachedSheet == nil && !session.deletionInProgress
+        if item.action == #selector(chooseStream(_:)) {
+            return canChangeStreams && item.representedObject is MediaStream
+        }
+        if item.action == #selector(openSubtitles) { return canChangeStreams }
+        if item.action == #selector(toggleCaptions) {
+            return canChangeStreams && session.streams.contains { $0.kind == .subtitle }
+        }
+        if let kind = item.representedObject as? StreamKind {
+            return canChangeStreams && !(NSApp.keyWindow?.firstResponder is NSTextView)
+                && session.streams.contains { $0.kind == kind }
+        }
         if item.action == #selector(previousFile) || item.action == #selector(nextFile) {
             let offset = item.action == #selector(previousFile) ? -1 : 1
             return canNavigateFiles(in: NSApp.keyWindow) && session.adjacent(offset) != nil
         }
-        if [#selector(deleteFile), #selector(deleteFileImmediately),
-            #selector(back60), #selector(forward60)].contains(item.action) {
+        if [#selector(deleteFile), #selector(back60), #selector(forward60)].contains(item.action) {
             guard window?.isKeyWindow == true, window.attachedSheet == nil, session.panel == nil,
                   !(window.firstResponder is NSTextView) else { return false }
             if item.action == #selector(back60) || item.action == #selector(forward60) { return session.loaded }

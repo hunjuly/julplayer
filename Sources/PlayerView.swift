@@ -531,8 +531,7 @@ struct BrightnessPanel: View {
 private struct StreamPanel: View {
     @ObservedObject var session: PlayerSession
     let kind: StreamKind
-    private var delay: Double { kind == .audio ? session.audioDelay : session.subtitleDelay }
-    private var step: Double { kind == .audio ? 0.05 : 0.1 }
+    private var delay: Double { session.delay(for: kind) }
 
     private func adjustDelay(by seconds: Double) {
         guard session.panel == .stream(kind) else { return }
@@ -541,7 +540,7 @@ private struct StreamPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(kind == .audio ? "오디오 스트림" : "자막 스트림").font(.headline)
+            Text("\(kind.title) 스트림").font(.headline)
             let rows = session.streams.filter { $0.kind == kind }
             ScrollView {
                 VStack(spacing: 1) {
@@ -563,7 +562,7 @@ private struct StreamPanel: View {
             }
             Divider()
             HStack {
-                Text(kind == .audio ? "오디오 싱크" : "자막 싱크").font(.subheadline.weight(.semibold))
+                Text("\(kind.title) 싱크").font(.subheadline.weight(.semibold))
                 Spacer()
                 Button { session.setDelay(kind, seconds: 0) } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 16, height: 16)
@@ -571,11 +570,11 @@ private struct StreamPanel: View {
                 .help("싱크 초기화").accessibilityLabel("싱크 초기화")
             }
             HStack {
-                SyncStepButton(seconds: -step, adjust: adjustDelay).fixedSize()
+                SyncStepButton(seconds: -kind.syncStep, adjust: adjustDelay).fixedSize()
                 Spacer()
-                Text(String(format: kind == .audio ? "%+.2f초" : "%+.1f초", delay)).monospacedDigit()
+                Text(kind.delayText(delay)).monospacedDigit()
                 Spacer()
-                SyncStepButton(seconds: step, adjust: adjustDelay).fixedSize()
+                SyncStepButton(seconds: kind.syncStep, adjust: adjustDelay).fixedSize()
             }
         }.buttonStyle(.bordered).padding(13).frame(width: 250).preferredColorScheme(.dark)
     }
@@ -624,7 +623,7 @@ private struct ChoiceRow: View {
             HStack {
                 Text(title)
                 Spacer()
-                if selected { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(amber) }
+                if selected { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.white) }
             }
             .padding(.horizontal, 8).frame(height: 29)
         }

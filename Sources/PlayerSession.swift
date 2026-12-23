@@ -14,6 +14,11 @@ struct Clip: Identifiable {
 enum StreamKind: String, Identifiable, CaseIterable {
     case subtitle = "sub", audio = "audio"
     var id: Self { self }
+    var title: String { self == .audio ? "오디오" : "자막" }
+    var syncStep: Double { self == .audio ? 0.05 : 0.1 }
+    func delayText(_ seconds: Double) -> String {
+        String(format: self == .audio ? "%+.2f초" : "%+.1f초", seconds)
+    }
     var trackProperty: String { self == .audio ? "aid" : "sid" }
     var ordinalKey: String { "streamOrdinal." + rawValue }
     var languageKey: String { "streamLanguage." + rawValue }
@@ -496,7 +501,10 @@ final class PlayerSession: ObservableObject {
             showFeedback(id < 0 ? "자막 끔" : "자막 켬 · \(preferred.title)")
         }
     }
-    func setDelay(_ kind: StreamKind, seconds: Double) {
+    func delay(for kind: StreamKind) -> Double {
+        kind == .audio ? audioDelay : subtitleDelay
+    }
+    func setDelay(_ kind: StreamKind, seconds: Double, feedback: Bool = false) {
         guard seconds.isFinite else { return }
         let value = (min(3600,max(-3600,seconds))*1000).rounded()/1000
         guard engine?.setNumber(value, forOption: kind == .audio ? "audio-delay" : "sub-delay") == true else {
@@ -504,6 +512,7 @@ final class PlayerSession: ObservableObject {
             return
         }
         if kind == .audio { audioDelay = value } else { subtitleDelay = value }
+        if feedback { showFeedback("\(kind.title) 싱크 \(kind.delayText(value))") }
     }
 
     func select(_ clip: Clip?) {
