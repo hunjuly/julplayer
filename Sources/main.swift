@@ -116,6 +116,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private let playlistMenu = NSMenu(title: "재생목록")
     private var playlistUpdates: AnyCancellable?
     private var streamUpdates: AnyCancellable?
+    private var brightnessUpdates: AnyCancellable?
     private weak var trackingMenu: NSMenu?
     private var pendingURLs = [URL]()
     private var ready = false
@@ -554,6 +555,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         brightnessSlider.view = brightnessView
         brightnessMenu.addItem(brightnessSlider)
         brightnessItem.submenu = brightnessMenu
+        brightnessUpdates = session.$sourceIsHDR.map { !$0 }.assign(to: \.isHidden, on: brightnessItem)
         add(play, "음소거 전환", #selector(toggleMute), target: self)
         func streamMenu(_ kind: StreamKind) -> NSMenu {
             let tracks = menu(kind.title)

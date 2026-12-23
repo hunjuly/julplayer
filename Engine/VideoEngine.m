@@ -427,10 +427,12 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
             int width = MAX(2,(int)round(w*scale)), height = MAX(2,(int)round(h*scale));
             BOOL sourceHDR = [video[@"gamma"] isEqual:@"pq"] || [video[@"gamma"] isEqual:@"hlg"];
             out[@"sourceHDR"] = @(sourceHDR);
+            // Tone-mapped HDR still uses the saved gain. SDR sources always clear it.
+            NSInteger brightness = sourceHDR ? multiplier : 1;
             BOOL hdr = supportsHDR && sourceHDR;
-            BOOL ready = [self configureOutputWidth:width height:height hdr:hdr video:video brightness:multiplier];
-            if (!ready && hdr) ready = [self configureOutputWidth:width height:height hdr:NO video:video brightness:multiplier];
-            if (ready && _appliedBrightness != multiplier) out[@"brightnessUnavailable"] = @YES;
+            BOOL ready = [self configureOutputWidth:width height:height hdr:hdr video:video brightness:brightness];
+            if (!ready && hdr) ready = [self configureOutputWidth:width height:height hdr:NO video:video brightness:brightness];
+            if (ready && _appliedBrightness != brightness) out[@"brightnessUnavailable"] = @YES;
             _needsOutput = !ready;
         }
     }

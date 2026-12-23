@@ -60,11 +60,20 @@ enum PictureInPicturePlaybackTests {
             if post { precondition(notify_post(callKey) == NOTIFY_STATUS_OK) }
         }
         setCallState(true, post: false)
-        let session = PlayerSession(defaults: UserDefaults(suiteName: folder.lastPathComponent)!,
+        let defaults = UserDefaults(suiteName: folder.lastPathComponent)!
+        defer { defaults.removePersistentDomain(forName: folder.lastPathComponent) }
+        defaults.set(5, forKey: "videoBrightnessMultiplier")
+        let session = PlayerSession(defaults: defaults,
                                     callMonitor: CallActivityMonitor(notificationName: callKey))
         session.start(opening: [first])
         defer { session.finish() }
-        wait("Opening a file during an existing call") { session.callActive && session.loaded && session.clips.count == 2 }
+        wait("Opening a file during an existing call") {
+            session.callActive && session.loaded && session.videoDisplaySize != nil && session.clips.count == 2
+        }
+        precondition(!session.sourceIsHDR && session.videoBrightness == 1, "SDR inherited the HDR gain")
+        session.setVideoBrightness(8)
+        precondition(session.videoBrightness == 1 && defaults.integer(forKey: "videoBrightnessMultiplier") == 5,
+                     "SDR playback changed the saved HDR brightness")
         precondition(!session.playing)
         precondition(session.pausedClipForFullScreen == nil, "Full screen would start playback during a call")
         setCallState(false, post: false)

@@ -93,8 +93,9 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var playing = false
     @Published private(set) var volume: Double
     static let brightnessRange = 1...10
-    @Published private(set) var videoBrightness: Int
+    @Published private var hdrBrightness: Int
     @Published private(set) var sourceIsHDR = false
+    var videoBrightness: Int { sourceIsHDR ? hdrBrightness : 1 }
     @Published var subtitleSize: SubtitleSize {
         didSet {
             defaults.set(subtitleSize.rawValue, forKey: Self.subtitleSizeKey)
@@ -175,7 +176,7 @@ final class PlayerSession: ObservableObject {
         defaults.register(defaults: [Self.volumeKey: initialVolume, Self.beforeMuteKey: initialVolume])
         volume = defaults.double(forKey: Self.volumeKey)
         let savedBrightness = defaults.integer(forKey: Self.brightnessKey)
-        videoBrightness = Self.brightnessRange.contains(savedBrightness) ? savedBrightness : 1
+        hdrBrightness = Self.brightnessRange.contains(savedBrightness) ? savedBrightness : 1
         subtitleSize = defaults.string(forKey: Self.subtitleSizeKey).flatMap(SubtitleSize.init(rawValue:)) ?? .normal
         do { engine = try VideoEngine.make() }
         catch { engine = nil; notice = error.localizedDescription }
@@ -248,11 +249,7 @@ final class PlayerSession: ObservableObject {
         guard let current, let player = engine else { return }
         let screen = (pipActive ? pip?.screen : nil) ?? window?.screen
         let supportsHDR = (screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1) > 1
-        let changes = player.poll(hdrDisplay: supportsHDR, brightness: videoBrightness)
-        if changes["brightnessUnavailable"] as? Bool == true {
-            setVideoBrightness(1)
-            show("선택한 영상 밝기를 적용할 수 없어 원본 밝기로 재생합니다.")
-        }
+        let changes = player.poll(hdrDisplay: supportsHDR, brightness: hdrBrightness)
         if let error = changes["error"] as? String {
             thumbnails.open(nil)
             resumeAfterInterruption = nil
@@ -269,6 +266,10 @@ final class PlayerSession: ObservableObject {
             pip?.invalidate()
         }
         if let hdr = changes["sourceHDR"] as? Bool, hdr != sourceIsHDR { sourceIsHDR = hdr }
+        if changes["brightnessUnavailable"] as? Bool == true {
+            setVideoBrightness(1)
+            show("선택한 영상 밝기를 적용할 수 없어 원본 밝기로 재생합니다.")
+        }
         if let width = changes["displayWidth"] as? Int, let height = changes["displayHeight"] as? Int {
             let size = CGSize(width: width, height: height)
             if size != videoDisplaySize {
@@ -410,8 +411,8 @@ final class PlayerSession: ObservableObject {
         showFeedback("\(timecode(destination)) / \(timecode(duration))")
     }
     func setVideoBrightness(_ multiplier: Int) {
-        guard Self.brightnessRange.contains(multiplier), multiplier != videoBrightness else { return }
-        videoBrightness = multiplier
+        guard sourceIsHDR, Self.brightnessRange.contains(multiplier), multiplier != hdrBrightness else { return }
+        hdrBrightness = multiplier
         defaults.set(multiplier, forKey: Self.brightnessKey)
     }
     func setVolume(_ value: Double) {
