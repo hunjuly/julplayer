@@ -165,12 +165,16 @@ enum PictureInPicturePlaybackTests {
         play(false)
         skip(10)
         precondition(!session.playing && CMTimebaseGetRate(clock) == 0)
+        let remaining = session.remainingTime
+        precondition(remaining + session.position.rounded(.down) == session.duration.rounded(.down))
         skip(-10)
         precondition(!session.playing && CMTimebaseGetTime(clock).seconds < 2)
+        precondition(session.remainingTime > remaining, "Remaining time did not update after seeking backward")
         skip(30)
         play(true)
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         precondition(session.current?.url == last && !session.playing && session.position > 23)
+        precondition(session.remainingTime == 0, "The last frame should show zero remaining")
         precondition(session.pausedClipForFullScreen == nil, "Full screen would replay the finished playlist")
         play(true)
         wait("Explicit replay of the last file did not start") { session.playing && session.position > 0 && session.position < 2 }

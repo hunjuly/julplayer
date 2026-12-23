@@ -229,8 +229,10 @@ private struct Controls: View {
     private var timeline: some View {
         let elapsed = timecode(session.position)
         let total = session.duration > 0 ? timecode(session.duration) : "––:––"
-        return HStack(spacing: 10) {
-            timeLabel(elapsed, matching: total, alignment: .trailing)
+        let remaining = session.showsRemainingTime && session.duration > 0
+        let rightTime = remaining ? "−" + timecode(session.remainingTime) : total
+        return HStack(spacing: 0) {
+            timeLabel(elapsed, matching: total).padding(.trailing, 10)
             PlayerSlider(
                 value: session.duration > 0 ? session.position / session.duration : 0,
                 tint: .white.opacity(0.55), thumbTint: .white, name: "재생 위치", reading: elapsed,
@@ -242,18 +244,29 @@ private struct Controls: View {
             )
             .id(session.selection)
             .disabled(session.duration == 0)
-            timeLabel(total, matching: elapsed, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("전체 시간")
-                .accessibilityValue(total)
+            Button { session.showsRemainingTime.toggle() } label: {
+                timeLabel(rightTime, matching: total, leadingSpace: 10)
+                    .frame(height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(TimeLabelStyle())
+            .accessibilityLabel(remaining ? "남은 시간" : "전체 시간")
+            .accessibilityValue(rightTime)
+            .accessibilityHint(remaining ? "전체 시간 표시" : "남은 시간 표시")
+            .disabled(session.duration == 0)
         }
         .font(.system(size: 11, weight: .medium, design: .monospaced))
         .foregroundStyle(.white.opacity(0.96))
     }
 
-    private func timeLabel(_ value: String, matching other: String, alignment: Alignment) -> some View {
-        ZStack(alignment: alignment) {
-            Text(verbatim: other).hidden().accessibilityHidden(true)
+    private struct TimeLabelStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View { configuration.label }
+    }
+
+    private func timeLabel(_ value: String, matching total: String, leadingSpace: CGFloat = 0) -> some View {
+        ZStack(alignment: .trailing) {
+            // Keep the slider fixed by fitting the minus sign into the existing gap.
+            Text(verbatim: total).hidden().accessibilityHidden(true).padding(.leading, leadingSpace)
             Text(verbatim: value).footerShadow()
         }
         .fixedSize()

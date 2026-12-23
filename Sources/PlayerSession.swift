@@ -89,6 +89,7 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var clips: [Clip] = []
     @Published private(set) var selection: UUID?
     @Published private(set) var position = 0.0
+    @Published var showsRemainingTime = false
     @Published private(set) var playing = false
     @Published private(set) var volume: Double
     static let brightnessRange = 1...10
@@ -130,6 +131,11 @@ final class PlayerSession: ObservableObject {
         return selection
     }
     var duration: Double { current?.duration ?? 0 }
+    var remainingTime: Double {
+        guard endState == .none else { return 0 }
+        // Subtract the displayed whole seconds so both labels add up to the total.
+        return max(0, duration.rounded(.down) - position.rounded(.down))
+    }
     var volumePercent: Int { Int((volume * 100).rounded()) }
     var scrubbing = false
     var adjustingVolume = false
@@ -210,8 +216,8 @@ final class PlayerSession: ObservableObject {
         if !controlsVisible { controlsVisible = true }
     }
 
-    private var pointerOverFullScreenBars: Bool {
-        guard let window, window.styleMask.contains(.fullScreen), window.isVisible, !pipActive else { return false }
+    private var pointerOverPlaybackBars: Bool {
+        guard let window, window.isVisible, !window.isMiniaturized, !pipActive else { return false }
         let point = NSEvent.mouseLocation
         guard window.frame.contains(point) else { return false }
         let front = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
@@ -234,7 +240,7 @@ final class PlayerSession: ObservableObject {
     private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
         if controlsVisible, selection != nil, now >= controlsHideAt, !scrubbing, !adjustingVolume,
-           panel == nil, !pointerOverFullScreenBars {
+           panel == nil, !pointerOverPlaybackBars {
             controlsVisible = false
         }
         if notice != nil && now >= noticeEnds { notice = nil }
