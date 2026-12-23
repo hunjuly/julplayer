@@ -36,7 +36,7 @@ struct VideoSurface: NSViewRepresentable {
 
 @MainActor
 final class PictureInPicture: NSObject, @preconcurrency AVPictureInPictureControllerDelegate, @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate {
-    private enum Phase { case idle, leavingFullScreen, starting, active, stopping }
+    private enum Phase { case idle, leavingFullScreen, starting, active, stopping, restoringFullScreen }
 
     private weak var session: PlayerSession?
     private var controller: AVPictureInPictureController?
@@ -46,6 +46,7 @@ final class PictureInPicture: NSObject, @preconcurrency AVPictureInPictureContro
     private var previouslyVisiblePanels: Set<ObjectIdentifier> = []
     private var minimizedPlayer = false
     private var returnToFullScreen = false
+    var isRestoringFullScreen: Bool { phase == .restoringFullScreen }
     var isSupported: Bool { controller != nil }
     var canStart: Bool {
         guard controller?.isPictureInPicturePossible == true, let session, session.loaded, session.videoDisplaySize != nil,
@@ -109,6 +110,7 @@ final class PictureInPicture: NSObject, @preconcurrency AVPictureInPictureContro
     }
 
     func fullScreenTransitionFinished() {
+        if phase == .restoringFullScreen { phase = .idle; return }
         guard phase == .leavingFullScreen else { return }
         guard session?.window?.styleMask.contains(.fullScreen) == false else {
             phase = .idle
@@ -161,7 +163,10 @@ final class PictureInPicture: NSObject, @preconcurrency AVPictureInPictureContro
     private func restoreFullScreenIfNeeded() {
         guard returnToFullScreen else { return }
         returnToFullScreen = false
-        if let window = session?.window, !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+        if let window = session?.window, !window.styleMask.contains(.fullScreen) {
+            phase = .restoringFullScreen
+            window.toggleFullScreen(nil)
+        }
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {

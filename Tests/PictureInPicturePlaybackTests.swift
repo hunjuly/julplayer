@@ -66,6 +66,7 @@ enum PictureInPicturePlaybackTests {
         defer { session.finish() }
         wait("Opening a file during an existing call") { session.callActive && session.loaded && session.clips.count == 2 }
         precondition(!session.playing)
+        precondition(session.pausedClipForFullScreen == nil, "Full screen would start playback during a call")
         setCallState(false, post: false)
         wait("Missed the end of a call already active at launch") { !session.callActive }
         precondition(!session.playing)
@@ -96,6 +97,7 @@ enum PictureInPicturePlaybackTests {
         wait("Playback did not advance") { session.position > 0.3 }
         session.setWindowMinimized(true)
         wait("Minimizing did not pause") { !session.playing && CMTimebaseGetRate(clock) == 0 }
+        precondition(session.pausedClipForFullScreen == nil, "Minimization counted as a manual pause")
         let minimizedAt = CMTimebaseGetTime(clock).seconds
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         precondition(abs(CMTimebaseGetTime(clock).seconds - minimizedAt) < 0.1)
@@ -107,6 +109,7 @@ enum PictureInPicturePlaybackTests {
         session.setWindowMinimized(true)
         session.setWindowMinimized(false)
         precondition(!session.playing, "Restoring resumed a manually paused file")
+        precondition(session.pausedClipForFullScreen == session.clips[0].id, "Full screen lost the paused video")
         play(true)
         ring()
         session.setWindowMinimized(true)
@@ -168,6 +171,7 @@ enum PictureInPicturePlaybackTests {
         play(true)
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         precondition(session.current?.url == last && !session.playing && session.position > 23)
+        precondition(session.pausedClipForFullScreen == nil, "Full screen would replay the finished playlist")
         play(true)
         wait("Explicit replay of the last file did not start") { session.playing && session.position > 0 && session.position < 2 }
         precondition(completions == 6)

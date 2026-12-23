@@ -55,7 +55,7 @@ private final class PlayerHost: NSHostingView<PlayerView> {
         guard bounds.contains(point) else { return false }
         let fingerDelta = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
         if event.hasPreciseScrollingDeltas {
-            let pointsPerStep: CGFloat = 12.5
+            let pointsPerStep: CGFloat = 10
             if volumeScrollDistance.sign != fingerDelta.sign { volumeScrollDistance = 0 }
             lastVolumeScrollTime = event.timestamp
             volumeScrollDistance += fingerDelta
@@ -121,6 +121,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     private var associatingFiles = false
     private let frameSizeKey = "playerWindowFrameSize"
     private var changingFullScreen = false
+    private var pausedBeforeFullScreen: UUID?
     private var cursorHiddenForPlayback = false
     private var requestedSize: (preset: WindowSizePreset, selection: UUID?)?
     private var needsVideoHeight = false
@@ -269,6 +270,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
     func windowWillEnterFullScreen(_ notification: Notification) {
         rememberWindowSize()
+        pausedBeforeFullScreen = session.pausedClipForFullScreen
         changingFullScreen = true
         updateWindowState()
     }
@@ -279,7 +281,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         changingFullScreen = true
         setPlaybackCursorHidden(false)
     }
-    func windowDidEnterFullScreen(_ notification: Notification) { finishFullScreenTransition() }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if let pausedBeforeFullScreen, pausedBeforeFullScreen == session.pausedClipForFullScreen {
+            session.setPlaying(true)
+        }
+        finishFullScreenTransition()
+    }
     func windowDidExitFullScreen(_ notification: Notification) { finishFullScreenTransition() }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { finishFullScreenTransition() }
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
@@ -288,6 +295,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
 
     private func finishFullScreenTransition() {
+        pausedBeforeFullScreen = nil
         // AppKit finishes restoring the window and its toolbar after the delegate returns.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.changingFullScreen else { return }

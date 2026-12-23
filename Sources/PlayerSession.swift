@@ -118,6 +118,12 @@ final class PlayerSession: ObservableObject {
     weak var window: NSWindow?
     @Published private(set) var videoDisplaySize: CGSize?
     var current: Clip? { clips.first { $0.id == selection } }
+    var pausedClipForFullScreen: UUID? {
+        guard loaded, !playRequested, endState == .none, !callActive, !windowMinimized,
+              !pipActive, pip?.isRestoringFullScreen != true, !deletionInProgress,
+              window?.attachedSheet == nil else { return nil }
+        return selection
+    }
     var duration: Double { current?.duration ?? 0 }
     var volumePercent: Int { Int((volume * 100).rounded()) }
     var scrubbing = false
