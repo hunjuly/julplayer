@@ -31,6 +31,8 @@ private final class PlayerWindow: NSWindow {
 @MainActor
 private final class PlayerHost: NSHostingView<PlayerView> {
     private var session: PlayerSession { rootView.session }
+    private var volumeScrollDistance: CGFloat = 0
+    private var lastVolumeScrollTime: TimeInterval = 0
     private lazy var pointerTracking = NSTrackingArea(rect: .zero,
         options: [.activeAlways, .inVisibleRect, .mouseMoved, .enabledDuringMouseDrag],
         owner: self, userInfo: nil)
@@ -42,14 +44,28 @@ private final class PlayerHost: NSHostingView<PlayerView> {
     }
 
     func adjustVolume(for event: NSEvent) -> Bool {
+        if event.phase.contains(.began) || event.timestamp - lastVolumeScrollTime > 0.3 {
+            volumeScrollDistance = 0
+        }
         guard session.loaded, !session.pipActive, session.panel == nil, window?.attachedSheet == nil,
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-              event.momentumPhase.isEmpty, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return false }
+              event.momentumPhase.isEmpty, !event.phase.contains(.cancelled),
+              abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return false }
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.contains(point) else { return false }
         let fingerDelta = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
-        let change = event.hasPreciseScrollingDeltas ? fingerDelta / 200 : min(1, max(-1, fingerDelta)) * 0.125
-        session.adjustVolume(by: change)
+        if event.hasPreciseScrollingDeltas {
+            let pointsPerStep: CGFloat = 25
+            if volumeScrollDistance.sign != fingerDelta.sign { volumeScrollDistance = 0 }
+            lastVolumeScrollTime = event.timestamp
+            volumeScrollDistance += fingerDelta
+            let steps = Int(volumeScrollDistance / pointsPerStep)
+            volumeScrollDistance -= CGFloat(steps) * pointsPerStep
+            if steps != 0 { session.adjustVolume(steps: steps) }
+        } else {
+            volumeScrollDistance = 0
+            session.adjustVolume(steps: fingerDelta > 0 ? 1 : -1)
+        }
         return true
     }
 
@@ -377,7 +393,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
 
     private func refreshCursorAfterInteraction() {
-        // AppKit can restore the pointer as a menu closes or a click finishes.
+        // AppKit can restore the pointer while dispatching clicks, scrolling or menus.
         DispatchQueue.main.async { [weak self] in self?.updatePlaybackCursor() }
     }
 
@@ -565,16 +581,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
         NSApp.mainMenu = bar
     }
 
-    private func pointerMoved(_ event: NSEvent) {
+    private func showControls(for event: NSEvent) {
         let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
-        guard point != lastPointerLocation else { return }
+        guard event.type == .leftMouseUp || point != lastPointerLocation else { return }
         lastPointerLocation = point
         guard window.isVisible, !window.isMiniaturized, window.attachedSheet == nil,
               !session.pipActive, window.frame.contains(point) else { return }
         let front = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
         // AppKit can host the full-screen title bar in a separate window.
         guard front == window.windowNumber || front == window.standardWindowButton(.closeButton)?.window?.windowNumber else { return }
-        session.pointerMoved()
+        session.showControlsBriefly()
     }
 
     private func canNavigateFiles(in target: NSWindow?) -> Bool {
@@ -589,15 +605,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
 
     private func installEventMonitor() {
         let mask: NSEvent.EventTypeMask = [.keyDown, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                                          .leftMouseUp, .rightMouseUp, .otherMouseUp]
+                                          .leftMouseUp, .rightMouseUp, .otherMouseUp, .scrollWheel]
         events = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self, self.trackingMenu == nil else { return event }
             switch event.type {
             case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+                if event.type == .leftMouseUp { self.showControls(for: event) }
                 self.refreshCursorAfterInteraction()
                 return event
+            case .scrollWheel:
+                if self.window.styleMask.contains(.fullScreen), !self.session.controlsVisible {
+                    self.refreshCursorAfterInteraction()
+                }
+                return event
             case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-                self.pointerMoved(event)
+                self.showControls(for: event)
                 return event
             default: break
             }
@@ -639,8 +661,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             case 51: if !event.isARepeat { self.deleteFile() }
             case 123: self.backward()
             case 124: self.forward()
-            case 125: self.session.adjustVolume(by: -0.05)
-            case 126: self.session.adjustVolume(by: 0.05)
+            case 125: self.session.adjustVolume(steps: -1)
+            case 126: self.session.adjustVolume(steps: 1)
             case 49: if !event.isARepeat { self.togglePlay() }
             case 8: if !event.isARepeat { self.toggleCaptions() }
             case 3, 36, 76: if !event.isARepeat { self.fullScreen() }

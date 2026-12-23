@@ -193,10 +193,23 @@ final class PlayerSession: ObservableObject {
         finishPendingSeeks()
         engine?.shutdown()
     }
-    func pointerMoved() {
+    func showControlsBriefly() {
         guard selection != nil else { return }
         controlsHideAt = ProcessInfo.processInfo.systemUptime + 1
         if !controlsVisible { controlsVisible = true }
+    }
+
+    private var pointerOverFullScreenBars: Bool {
+        guard let window, window.styleMask.contains(.fullScreen), window.isVisible, !pipActive else { return false }
+        let point = NSEvent.mouseLocation
+        guard window.frame.contains(point) else { return false }
+        let front = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        if front != window.windowNumber {
+            // AppKit can move the full-screen title bar to its own window.
+            return front == window.standardWindowButton(.closeButton)?.window?.windowNumber
+        }
+        let y = window.convertPoint(fromScreen: point).y
+        return y < PlaybackControlLayout.barHeight || y >= window.contentLayoutRect.maxY
     }
 
     func show(_ text: String, seconds: Double = 4) {
@@ -209,7 +222,8 @@ final class PlayerSession: ObservableObject {
 
     private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
-        if controlsVisible, selection != nil, now >= controlsHideAt, !scrubbing, !adjustingVolume, panel == nil {
+        if controlsVisible, selection != nil, now >= controlsHideAt, !scrubbing, !adjustingVolume,
+           panel == nil, !pointerOverFullScreenBars {
             controlsVisible = false
         }
         if notice != nil && now >= noticeEnds { notice = nil }
@@ -393,8 +407,8 @@ final class PlayerSession: ObservableObject {
             _ = engine?.setNumber(level * 100, forOption: "volume")
         }
     }
-    func adjustVolume(by change: Double) {
-        setVolume(volume + change)
+    func adjustVolume(steps: Int) {
+        setVolume(Double(volumePercent + steps * 5) / 100)
         showFeedback("음량 \(volumePercent)%")
     }
     func toggleMute() {
