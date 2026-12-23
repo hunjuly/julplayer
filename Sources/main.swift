@@ -55,7 +55,7 @@ private final class PlayerHost: NSHostingView<PlayerView> {
         guard bounds.contains(point) else { return false }
         let fingerDelta = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
         if event.hasPreciseScrollingDeltas {
-            let pointsPerStep: CGFloat = 25
+            let pointsPerStep: CGFloat = 12.5
             if volumeScrollDistance.sign != fingerDelta.sign { volumeScrollDistance = 0 }
             lastVolumeScrollTime = event.timestamp
             volumeScrollDistance += fingerDelta
