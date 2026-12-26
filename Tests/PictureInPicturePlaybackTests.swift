@@ -1,5 +1,5 @@
 // From the repository root after ./build.sh, in zsh:
-// t=$(mktemp -d); player=(Sources/*.swift); fw=$PWD/JulPlayer.app/Contents/Frameworks
+// t=$(mktemp -d); player=(Sources/*.swift); fw=$PWD/Player.app/Contents/Frameworks
 // xcrun clang -fobjc-arc -Wno-deprecated-declarations -I Engine/include -c Engine/VideoEngine.m -o "$t/engine.o"
 // xcrun swiftc -parse-as-library -import-objc-header Engine/VideoEngine.h ${player:#Sources/main.swift} Tests/PictureInPicturePlaybackTests.swift "$t/engine.o" "$fw/libmpv.2.dylib" -Xlinker -rpath -Xlinker "$fw" -framework OpenGL -framework IOSurface -o "$t/pip"
 // "$t/pip"
@@ -51,7 +51,7 @@ enum PictureInPicturePlaybackTests {
         try makeTestClip(at: first)
         try FileManager.default.copyItem(at: first, to: last)
 
-        let callKey = "local.julplayer.tests.calls." + folder.lastPathComponent
+        let callKey = "local.player.tests.calls." + folder.lastPathComponent
         var publisher = NOTIFY_TOKEN_INVALID
         precondition(notify_register_check(callKey, &publisher) == NOTIFY_STATUS_OK)
         defer { notify_cancel(publisher) }
@@ -188,6 +188,51 @@ enum PictureInPicturePlaybackTests {
         play(true)
         wait("Explicit replay of the last file did not start") { session.playing && session.position > 0 && session.position < 2 }
         precondition(completions == 6)
-        print("Picture in Picture, minimize/restore, and call interruption tests passed.")
+
+        func waitForStart(_ url: URL) {
+            wait("Playback did not start at the beginning of \(url.lastPathComponent)") {
+                session.current?.url == url && session.loaded && session.playing &&
+                    session.position > 0 && session.position < 2 && CMTimebaseGetRate(clock) > 0
+            }
+        }
+        func finishPlaylist() {
+            session.seek(to: session.duration - 1)
+            wait("The last file did not stop at the end") {
+                session.current?.url == last && !session.playing && session.remainingTime == 0 &&
+                    CMTimebaseGetRate(clock) == 0
+            }
+        }
+        session.setDelay(.subtitle, seconds: 0.5)
+        session.setDelay(.audio, seconds: -0.25)
+        finishPlaylist()
+        precondition(session.togglePlay() == true)
+        waitForStart(last)
+        precondition(session.delay(for: .subtitle) == 0.5 && session.delay(for: .audio) == -0.25)
+        finishPlaylist()
+        session.stepFile(-1)
+        waitForStart(first)
+        precondition(session.delay(for: .subtitle) == 0 && session.delay(for: .audio) == 0)
+
+        session.stepFile(1)
+        waitForStart(last)
+        session.setPlaying(false)
+        session.seek(to: session.duration)
+        precondition(session.togglePlay() == true)
+        waitForStart(last)
+
+        finishPlaylist()
+        session.stepFile(-1)
+        precondition(session.togglePlay() == true, "Clicking Play while loading cancelled autoplay")
+        wait("Previous file did not load") { session.loaded }
+        session.engine!.setPaused(true)
+        waitForStart(first)
+        session.engine!.setPaused(true)
+        wait("The engine did not pause") { !session.playing }
+        let pausedAt = session.position
+        precondition(session.togglePlay() == true)
+        wait("Play was ignored because playback was already requested") {
+            session.playing && session.position > pausedAt && CMTimebaseGetRate(clock) > 0
+        }
+        print("Playlist, Picture in Picture, minimize/restore, and call interruption tests passed.")
     }
 }

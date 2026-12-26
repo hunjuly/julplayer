@@ -1,6 +1,6 @@
-# JulPlayer
+# 플레이어 (Player)
 
-MKV, MOV, MP4, AVI 등을 지원하는 macOS용 동영상 플레이어입니다. Finder에서 영상을 열거나 플레이어에 끌어놓으면 해당 영상을 바로 재생하고 같은 폴더의 영상으로 재생목록을 갱신합니다. 재생이 끝나면 다음 파일로 넘어가고 마지막 영상이 끝나면 멈춥니다. 이때 `⌘←`를 누르면 이전 영상을 처음부터 재생합니다.
+MKV, MOV, MP4, AVI 등을 지원하는 macOS용 동영상 플레이어입니다. Finder에서 영상을 열거나 플레이어에 끌어놓으면 해당 영상을 바로 재생하고 같은 폴더의 영상으로 재생목록을 갱신합니다. 재생이 끝나면 다음 파일로 넘어가고 마지막 영상이 끝나면 멈춥니다. 이때 재생 버튼이나 `Space`를 누르면 마지막 영상이 처음부터 다시 재생됩니다. 제목 막대의 이전 영상 버튼이나 `⌘←`를 누르면 이전 영상이 바로 재생됩니다.
 
 **파일 → 기본 플레이어로 연결 → 모든 동영상 형식 연결**을 선택하면 지원하는 확장자 전체를 한 번에 설정할 수 있습니다. 일부 형식은 macOS에서 확인을 요청할 수 있습니다.
 
@@ -9,10 +9,10 @@ MKV, MOV, MP4, AVI 등을 지원하는 macOS용 동영상 플레이어입니다.
 macOS 13 이상과 Xcode Command Line Tools가 필요합니다. 첫 빌드에서 재생 엔진인 libmpv를 자동으로 내려받습니다.
 
 ```sh
-git clone https://github.com/hunjuly/julplayer.git
-cd julplayer
+git clone https://github.com/hunjuly/player.git
+cd player
 ./build.sh
-open ./JulPlayer.app
+open ./Player.app
 ```
 
 ## 주요 조작

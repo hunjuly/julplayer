@@ -1,6 +1,6 @@
 // After ./build.sh, in zsh:
 // t=$(mktemp -d); xcrun swiftc -parse-as-library Sources/TimelineThumbnails.swift Tests/TimelineThumbnailTests.swift -o "$t/check"
-// "$t/check" "$PWD/JulPlayer.app/Contents/Helpers/JulPlayerThumbnail"
+// "$t/check" "$PWD/Player.app/Contents/Helpers/PlayerThumbnail"
 import AppKit
 
 @main @MainActor

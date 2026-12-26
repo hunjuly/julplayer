@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ko</string>
 	<key>CFBundleDisplayName</key>
-	<string>JulPlayer</string>
+	<string>Player</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -369,19 +369,19 @@
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
-	<string>JulPlayer</string>
+	<string>Player</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.julplayer.mac</string>
 	<key>CFBundleName</key>
-	<string>JulPlayer</string>
+	<string>Player</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.26.2</string>
+	<string>1.27.0</string>
 	<key>CFBundleVersion</key>
-	<string>72</string>
+	<string>73</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.video</string>
 	<key>LSMinimumSystemVersion</key>

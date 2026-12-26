@@ -1,4 +1,4 @@
-// xcrun swiftc -parse-as-library Sources/WindowSizing.swift Tests/PlaybackControlLayoutTests.swift -o /tmp/julplayer-layout-tests && /tmp/julplayer-layout-tests
+// xcrun swiftc -parse-as-library Sources/WindowSizing.swift Tests/PlaybackControlLayoutTests.swift -o /tmp/player-layout-tests && /tmp/player-layout-tests
 import AppKit
 
 @main

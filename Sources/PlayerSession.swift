@@ -156,6 +156,7 @@ final class PlayerSession: ObservableObject {
     private var resumeAfterInterruption: UUID?
     // mpv can pause itself on the last frame before the next poll reports EOF.
     private var playRequested = false
+    private var verifyPlaybackStart = false
     private enum EndState { case none, reached, playlistFinished }
     private var endState = EndState.none
     private var manualSubs: [URL: [URL]] = [:]
@@ -280,7 +281,18 @@ final class PlayerSession: ObservableObject {
         if let rows = changes["tracks"] as? [[String: Any]] {
             applyStreamChoices(to: rows)
         }
-        if justLoaded { engine?.setPaused(!playRequested) }
+        if justLoaded {
+            if audioDelay != 0 { setDelay(.audio, seconds: audioDelay) }
+            if subtitleDelay != 0 { setDelay(.subtitle, seconds: subtitleDelay) }
+            player.setPaused(!playRequested)
+            verifyPlaybackStart = playRequested
+        } else if verifyPlaybackStart, changes["timelineReady"] as? Bool == true {
+            // Once the first frame is ready, retry a pending start if the engine is still paused.
+            verifyPlaybackStart = false
+            if playRequested, endState == .none, changes["playing"] as? Bool == false, changes["eof"] as? Bool == false {
+                player.setPaused(false)
+            }
+        }
         if let seconds = changes["duration"] as? Double, seconds.isFinite, seconds > 0,
            let i = clips.firstIndex(where: { $0.id == selection }), clips[i].duration != seconds {
             clips[i].duration = seconds; pip?.invalidate()
@@ -324,7 +336,7 @@ final class PlayerSession: ObservableObject {
         playing = value
         if value {
             playbackActivity = ProcessInfo.processInfo.beginActivity(
-                options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: "JulPlayer video playback")
+                options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: "Player video playback")
         } else {
             if let playbackActivity { ProcessInfo.processInfo.endActivity(playbackActivity) }
             playbackActivity = nil
@@ -364,14 +376,12 @@ final class PlayerSession: ObservableObject {
             return
         }
         resumeAfterInterruption = nil
-        guard let current, value != playRequested else { return }
+        guard let current else { return }
         playRequested = value
+        if !value { verifyPlaybackStart = false }
         // PiP pauses for a skip and resumes after its completion, even at EOF.
         if value && endState == .reached { advanceAfterEnd(); return }
-        if value && endState == .playlistFinished {
-            if !loaded { select(current); return }
-            seek(to: 0)
-        }
+        if value && endState == .playlistFinished { select(current); return }
         if loaded {
             engine?.setPaused(!value)
             setPlayingUI(value)
@@ -380,7 +390,12 @@ final class PlayerSession: ObservableObject {
     @discardableResult
     func togglePlay() -> Bool? {
         guard current != nil else { openFiles(); return nil }
-        let requested = loaded ? !playing : !playRequested
+        // The Play button must never cancel a start that is still loading.
+        let requested = !playing
+        if requested, endState == .reached, adjacent(1) == nil {
+            // A direct Play at the end differs from PiP resuming after a skip.
+            endState = .playlistFinished
+        }
         setPlaying(requested)
         return requested
     }
@@ -525,8 +540,15 @@ final class PlayerSession: ObservableObject {
     func select(_ clip: Clip?) {
         thumbnails.open(nil)
         fileTicket += 1
+        verifyPlaybackStart = false
+        scrubbing = false
         sidecarsReady = false
-        explicitTrackIDs.removeAll()
+        // Reopening the same item at EOF should keep its stream and sync choices.
+        if clip == nil || clip?.id != selection {
+            explicitTrackIDs.removeAll()
+            subtitleDelay = 0
+            audioDelay = 0
+        }
         pendingSubtitles.removeAll()
         let shouldPlay = clip != nil && (!callActive || playRequested)
         resumeAfterInterruption = windowMinimized && shouldPlay ? clip?.id : nil
@@ -536,7 +558,7 @@ final class PlayerSession: ObservableObject {
         smallPictureSize = nil
         if selection == nil || clip == nil { controlsVisible = clip == nil }
         loaded = false; endState = .none; setPlayingUI(false); selection = clip?.id
-        position = 0; lastSeek = 0; streams = []; subtitleDelay = 0; audioDelay = 0; panel = nil
+        position = 0; lastSeek = 0; streams = []; panel = nil
         if engine != nil { notice = nil }
         selectionDidChange?()
         guard let clip else { pip?.stop(); engine?.stop(); pip?.invalidate(); finishPendingSeeks(); return }

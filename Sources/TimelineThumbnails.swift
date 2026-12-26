@@ -12,7 +12,7 @@ private final class ThumbnailDecoder {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
-    private let queue = DispatchQueue(label: "JulPlayer.thumbnail.read", qos: .background)
+    private let queue = DispatchQueue(label: "Player.thumbnail.read", qos: .background)
 
     init(url: URL, executable: URL) throws {
         process.executableURL = executable
@@ -83,7 +83,7 @@ final class TimelineThumbnails: ObservableObject {
     private var recoveryDelay = 1.2
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    init(executable: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/JulPlayerThumbnail")) {
+    init(executable: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/PlayerThumbnail")) {
         self.executable = executable
     }
 

@@ -40,7 +40,7 @@ enum StreamLanguageTests {
         try makeMovie(next, audio: ["jpn", "eng"], subtitles: ["kor", "eng"], srt: korean, ffmpeg: ffmpeg)
         try makeMovie(missing, audio: ["eng"], subtitles: ["deu"], srt: korean, ffmpeg: ffmpeg)
 
-        let domain = "local.julplayer.tests.streams." + folder.lastPathComponent
+        let domain = "local.player.tests.streams." + folder.lastPathComponent
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
         var session = PlayerSession(defaults: defaults)

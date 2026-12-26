@@ -145,7 +145,7 @@ enum LocalMedia {
     }
 
     private static func deletionError(_ message: String) -> NSError {
-        NSError(domain: "JulPlayer.Deletion", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        NSError(domain: "Player.Deletion", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
     private static func fileError(_ url: URL, _ code: Int32) -> NSError {

@@ -96,7 +96,7 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
     _displayLayer.opaque = YES;
     CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &_clock);
     _displayLayer.controlTimebase = _clock;
-    _queue = dispatch_queue_create("JulPlayer.video", DISPATCH_QUEUE_SERIAL);
+    _queue = dispatch_queue_create("Player.video", DISPATCH_QUEUE_SERIAL);
     _mpv = mpv_create();
     int status = MPV_ERROR_NOMEM;
     if (_mpv) {
@@ -116,7 +116,7 @@ static void setLayerRange(AVSampleBufferDisplayLayer *layer, BOOL hdr) {
         }
     }
     if (status < 0) {
-        if (error) *error = [NSError errorWithDomain:@"JulPlayer" code:status userInfo:@{
+        if (error) *error = [NSError errorWithDomain:@"Player" code:status userInfo:@{
             NSLocalizedDescriptionKey: [NSString stringWithFormat:@"영상 출력 초기화 실패 (%s)",mpv_error_string(status)]}];
         [self shutdown];
         return nil;

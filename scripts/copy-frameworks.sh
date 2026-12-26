@@ -5,7 +5,7 @@ destination="${1:A}"
 version=1.5.1
 digest=f414507ec60bcfeda3a9f539f74470253e31b619d031e7a9e9a71519da1598cd
 filename="IINA.v${version}.dmg"
-cache="$HOME/Library/Caches/JulPlayer"
+cache="$HOME/Library/Caches/Player"
 archive="$cache/$filename"
 mkdir -p "$cache" "$destination"
 scratch=$(mktemp -d "$cache/build.XXXXXX")

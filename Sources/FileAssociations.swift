@@ -1,6 +1,12 @@
 import AppKit
 import UniformTypeIdentifiers
 
+extension Bundle {
+    var playerDisplayName: String {
+        object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Player"
+    }
+}
+
 struct VideoFileFormat {
     let identifier: String
     let extensions: [String]
@@ -52,7 +58,7 @@ struct VideoFileFormat {
         }.flatMap(\.extensions)
         if remaining.isEmpty {
             let label = formats.count == 1 ? extensions.joined(separator: " / ").uppercased() : "동영상 확장자 \(extensions.count)개"
-            return "\(label)의 기본 앱은 JulPlayer입니다."
+            return "\(label)의 기본 앱은 \(Bundle.main.playerDisplayName)입니다."
         }
         let count = "\(extensions.count)개 중 \(extensions.count - remaining.count)개가 연결되어 있습니다."
         if cancelled { return "연결을 중단했습니다. \(count)" }

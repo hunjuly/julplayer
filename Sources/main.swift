@@ -224,7 +224,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     func applicationDidBecomeActive(_ notification: Notification) { refreshCursorAfterInteraction() }
     func applicationWillResignActive(_ notification: Notification) { setPlaybackCursorHidden(false) }
     func windowDidResignKey(_ notification: Notification) { setPlaybackCursorHidden(false) }
-    func windowDidBecomeKey(_ notification: Notification) { updateWindowState() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        if !window.isMiniaturized { session.setWindowMinimized(false) }
+        updateWindowState()
+    }
     func windowDidEndSheet(_ notification: Notification) { refreshCursorAfterInteraction() }
     func windowWillClose(_ notification: Notification) {
         session.setPlaying(false)
@@ -513,11 +516,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
             item.target = target
             return item
         }
-        let app = menu("JulPlayer")
-        add(app, "JulPlayer 정보", #selector(about), target: self)
+        let name = Bundle.main.playerDisplayName
+        let app = menu(name)
+        add(app, "\(name) 정보", #selector(about), target: self)
         app.addItem(.separator())
-        add(app, "JulPlayer 가리기", #selector(NSApplication.hide(_:)), key: "h", target: NSApp)
-        add(app, "JulPlayer 종료", #selector(NSApplication.terminate(_:)), key: "q", target: NSApp)
+        add(app, "\(name) 가리기", #selector(NSApplication.hide(_:)), key: "h", target: NSApp)
+        add(app, "\(name) 종료", #selector(NSApplication.terminate(_:)), key: "q", target: NSApp)
         let file = menu("파일")
         add(file, "동영상 열기", #selector(openFiles), key: "o", target: self)
         add(file, "현재 영상과 자막 삭제", #selector(deleteFile), key: "\u{8}", modifiers: [], target: self)
@@ -874,12 +878,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDeleg
     }
     @objc private func about() {
         let credits = NSAttributedString(string: "재생 엔진 · mpv / FFmpeg")
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "JulPlayer", .credits: credits])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: Bundle.main.playerDisplayName, .credits: credits])
     }
 }
 
 @main
-private enum JulPlayerApp {
+private enum PlayerApp {
     @MainActor static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
